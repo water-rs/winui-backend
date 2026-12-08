@@ -7,7 +7,7 @@ use nami::Signal;
 use nami::watcher::{BoxWatcherGuard, Context};
 use waterui_backend_core::ChildView;
 use waterui_core::Environment;
-use waterui_core::views::{ViewSnapshot, Views};
+use waterui_core::views::AnyViews;
 use waterui_graphics::color::{WorkingColor, working};
 use windows_core::{AsImpl, IInspectable, Interface, implement};
 
@@ -188,18 +188,17 @@ pub fn render_subviews<C: ChildView<crate::renderer::WinUiRenderer>>(
         .collect()
 }
 
-/// Materializes every view of a [`Views`] collection eagerly.
+/// Materializes every view of an [`AnyViews`] collection eagerly.
 ///
-/// Used by containers that need all children up-front (`FixedContainer`).
-/// Lazy collections get their own rendering path.
-pub fn materialize_views<V: Views>(views: &V) -> Vec<V::View> {
+/// Used by containers that need all children up-front (`LazyContainer`).
+pub fn materialize_views<V: 'static>(views: &AnyViews<V>) -> Vec<V> {
     let snapshot = views.snapshot();
     snapshot
         .range()
         .map(|index| {
             snapshot
                 .get_view(index)
-                .expect("Views::range yields live indices")
+                .expect("AnyViewsSnapshot::range yields live indices")
         })
         .collect()
 }

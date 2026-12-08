@@ -685,9 +685,6 @@ fn install_clip(element: &UIElement, shape: &ClipShape) {
             store_event_revoker(&fe, revoker);
         }
         ShapeKind::RoundedRect { .. }
-        | ShapeKind::UnevenRoundedRect { .. }
-        | ShapeKind::FixedRoundedRect { .. }
-        | ShapeKind::FixedUnevenRoundedRect { .. }
         | ShapeKind::Capsule
         | ShapeKind::Circle
         | ShapeKind::Ellipse => {
@@ -756,31 +753,14 @@ fn install_clip(element: &UIElement, shape: &ClipShape) {
                         // uniform radius; use the largest corner so the clip
                         // still contains the shape.
                         let radius = match kind {
-                            ShapeKind::RoundedRect { corner_radius } => corner_radius * w.min(h),
-                            ShapeKind::UnevenRoundedRect {
-                                top_left,
-                                top_right,
-                                bottom_left,
-                                bottom_right,
-                            } => {
-                                top_left.max(top_right).max(bottom_left).max(bottom_right)
-                                    * w.min(h)
+                            ShapeKind::RoundedRect { radii } => {
+                                let shorter_side = w.min(h);
+                                radii
+                                    .resolve_clockwise(shorter_side)
+                                    .into_iter()
+                                    .fold(0.0_f32, f32::max)
+                                    .min(shorter_side / 2.0)
                             }
-                            // Fixed radii are absolute lengths; the shape
-                            // contract clamps them to half the shorter side.
-                            ShapeKind::FixedRoundedRect { corner_radius } => {
-                                corner_radius.min(w.min(h) / 2.0)
-                            }
-                            ShapeKind::FixedUnevenRoundedRect {
-                                top_left,
-                                top_right,
-                                bottom_left,
-                                bottom_right,
-                            } => top_left
-                                .max(top_right)
-                                .max(bottom_left)
-                                .max(bottom_right)
-                                .min(w.min(h) / 2.0),
                             ShapeKind::Capsule => w.min(h) / 2.0,
                             _ => 0.0,
                         };
@@ -1250,7 +1230,6 @@ pub(crate) fn apply_draggable<C: ChildView<WinUiRenderer>>(
                         .expect("DataPackage::SetData");
                     IN_PROCESS_DRAG.with(|slot| *slot.borrow_mut() = Some(payload));
                 }
-                _ => {}
             }
         })
         .expect("UIElement::DragStarting");
@@ -1414,11 +1393,6 @@ pub(crate) fn apply_drop_destination<C: ChildView<WinUiRenderer>>(
                         if let Some(payload) = IN_PROCESS_DRAG.with(|slot| slot.borrow().clone()) {
                             destination.borrow_mut().deliver(payload, info, &env);
                         }
-                    }
-                    _ => {
-                        deferral
-                            .Complete()
-                            .expect("DragOperationDeferral::Complete");
                     }
                 }
             })

@@ -509,6 +509,8 @@ fn build_path_geometry(shape: &ResolvedShape) -> PathGeometry {
                 start,
                 sweep,
             } => {
+                let start = start.to_radians();
+                let sweep = sweep.to_radians();
                 let at = |angle: f32| Point {
                     x: cx + rx * angle.cos(),
                     y: cy + ry * angle.sin(),

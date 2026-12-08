@@ -14,6 +14,7 @@ use waterui_controls::menu::{
     ResolvedMenuItem, ResolvedNestedMenu, Shortcut, ShortcutKey,
 };
 use waterui_controls::slot::NoopSlot;
+use waterui_core::handler::ReportExtraction as _;
 use waterui_core::{Environment, Metadata, NativeView as _};
 use windows_core::Interface;
 
@@ -267,14 +268,16 @@ fn build_command_item<S>(
     if let Some(shortcut) = command.shortcut() {
         let action = command.action().clone();
         let env = env.clone();
-        arm_shortcut(&entry, shortcut, arming, move || action.call(&env));
+        arm_shortcut(&entry, shortcut, arming, move || {
+            action.call(&env).report();
+        });
     }
 
     let action = command.action().clone();
     let env = env.clone();
     let revoker = entry
         .Click(move |_sender, _args| {
-            action.call(&env);
+            action.call(&env).report();
         })
         .expect("MenuFlyoutItem::Click");
     store_event_revoker(&framework(&entry.cast().expect("UIElement")), revoker);
@@ -520,7 +523,7 @@ fn named_virtual_key(named: NamedKey) -> VirtualKey {
 /// shortcut is on a named key Windows menus cannot arm.
 fn accelerator_chord(shortcut: &Shortcut) -> Option<(VirtualKey, VirtualKeyModifiers)> {
     let virtual_key = match shortcut.key() {
-        ShortcutKey::Named(named) => named_virtual_key(*named),
+        ShortcutKey::Named(named) => named_virtual_key(named.to_named_key()),
         ShortcutKey::Character(character) => character_virtual_key(*character)?,
     };
     let modifiers = shortcut.modifiers();

@@ -139,7 +139,7 @@ fn apply_styled_content(
 fn apply_style(run: &Run, style: &Style, env: &Environment) {
     // Font and foreground setters live on `ITextElement`, not `Run`.
     let text = run.cast::<ITextElement>().expect("Run is a TextElement");
-    let resolved: ResolvedFont = style.font.resolve(env).snapshot();
+    let resolved: ResolvedFont = style.get_font().resolve(env).snapshot();
     text.SetFontSize(f64::from(resolved.size.max(1.0)))
         .expect("TextElement::SetFontSize");
     text.SetFontWeight(WinUiFontWeight {
@@ -152,22 +152,22 @@ fn apply_style(run: &Run, style: &Style, env: &Environment) {
         text.SetFontFamily(&family)
             .expect("TextElement::SetFontFamily");
     }
-    if style.italic {
+    if style.get_italic() {
         text.SetFontStyle(FontStyle::Italic)
             .expect("TextElement::SetFontStyle");
     }
     let mut decorations = TextDecorations::None;
-    if style.underline {
+    if style.get_underline() {
         decorations |= TextDecorations::Underline;
     }
-    if style.strikethrough {
+    if style.get_strikethrough() {
         decorations |= TextDecorations::Strikethrough;
     }
     if decorations != TextDecorations::None {
         text.SetTextDecorations(decorations)
             .expect("TextElement::SetTextDecorations");
     }
-    if let Some(foreground) = &style.foreground {
+    if let Some(foreground) = style.get_foreground() {
         let resolved = foreground.resolve(env).snapshot();
         let brush = solid_brush(&resolved).expect("SolidColorBrush");
         text.SetForeground(&brush)

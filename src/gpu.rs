@@ -4,6 +4,7 @@
 //! the result into an overlaying `SwapChainPanel`.
 
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use executor_core::{LocalExecutor, Task};
@@ -325,6 +326,7 @@ fn release_held_buttons(
                 pressed: false,
                 button,
                 position,
+                click_count: NonZeroU32::MIN,
             });
         }
     }
@@ -392,6 +394,7 @@ fn pointer_input(
                 pressed,
                 button,
                 position,
+                click_count: NonZeroU32::MIN,
             });
         }
         None => state

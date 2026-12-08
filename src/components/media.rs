@@ -433,16 +433,16 @@ impl VideoCoordinator {
         };
         let _ = props.SetType(MediaPlaybackType::Video);
         if let Ok(video) = props.VideoProperties()
-            && let Some(title) = item.metadata.title()
+            && let Some(title) = item.get_metadata().title()
         {
             let _ = video.SetTitle(title);
         }
         if let Ok(music) = props.MusicProperties() {
-            if let Some(artist) = item.metadata.artist() {
+            if let Some(artist) = item.get_metadata().artist() {
                 let _ = music.SetArtist(artist);
             }
             if let Ok(music2) = music.cast::<IMusicDisplayProperties2>()
-                && let Some(album) = item.metadata.album()
+                && let Some(album) = item.get_metadata().album()
             {
                 let _ = music2.SetAlbumTitle(album);
             }
@@ -486,9 +486,9 @@ impl VideoCoordinator {
             .and_then(|s| s.cast::<ISystemMediaTransportControls2>())
         {
             let mode = match self.repeat.snapshot() {
-                RepeatMode::Off => MediaPlaybackAutoRepeatMode::None,
                 RepeatMode::One => MediaPlaybackAutoRepeatMode::Track,
                 RepeatMode::All => MediaPlaybackAutoRepeatMode::List,
+                _ => MediaPlaybackAutoRepeatMode::None,
             };
             let _ = smtc.SetAutoRepeatMode(mode);
         }
@@ -565,7 +565,7 @@ impl VideoCoordinator {
     fn attach(this: &Rc<Self>, item: &MediaItem, source: &MediaSource, live: bool) {
         this.live.set(live);
 
-        for track in &item.subtitle_tracks {
+        for track in item.subtitle_tracks() {
             if let Ok(uri) = Uri::CreateUri(track.source.as_str())
                 && let Ok(timed) = TimedTextSource::CreateFromUri(&uri)
                 && let Ok(sources) = source
@@ -689,14 +689,14 @@ enum ResolvedSource {
 }
 
 async fn resolve_media_source(item: &MediaItem) -> Result<ResolvedSource, String> {
-    let text = item.source.as_str();
+    let text = item.source().as_str();
 
-    let file_path = if item.source.is_local() {
+    let file_path = if item.source().is_local() {
         Some(text)
-    } else if item.source.scheme() == Some("file") {
+    } else if item.source().scheme() == Some("file") {
         // `file:///C:/x` reports its path as `/C:/x` — drop the leading slash
         // when it prefixes a drive letter.
-        let path = item.source.path();
+        let path = item.source().path();
         Some(match path.strip_prefix('/') {
             Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
             _ => path,
@@ -704,7 +704,7 @@ async fn resolve_media_source(item: &MediaItem) -> Result<ResolvedSource, String
     } else {
         None
     };
-    if item.delivery == Delivery::Progressive
+    if item.get_delivery() == Delivery::Progressive
         && let Some(path) = file_path
     {
         let file = StorageFile::GetFileFromPathAsync(path)
@@ -715,7 +715,7 @@ async fn resolve_media_source(item: &MediaItem) -> Result<ResolvedSource, String
     }
 
     let uri = Uri::CreateUri(text).map_err(|error| format!("invalid media URL {text}: {error}"))?;
-    if item.delivery == Delivery::Progressive {
+    if item.get_delivery() == Delivery::Progressive {
         return Ok(ResolvedSource::Uri(uri));
     }
 
@@ -741,7 +741,7 @@ fn materialize_media_source(
     resolved: ResolvedSource,
     initial_bitrate: u32,
 ) -> Result<(MediaSource, bool), String> {
-    let text = item.source.as_str();
+    let text = item.source().as_str();
     match resolved {
         ResolvedSource::File(file) => MediaSource::CreateFromStorageFile(&file)
             .map(|source| (source, false))
@@ -809,7 +809,7 @@ fn video_element(
     let player = MediaPlayer::new().expect("MediaPlayer::new");
     let player3 = player.cast::<IMediaPlayer3>().expect("IMediaPlayer3");
     player3
-        .SetRealTimePlayback(playback.playback_policy.realtime)
+        .SetRealTimePlayback(playback.playback_policy.realtime())
         .expect("MediaPlayer::SetRealTimePlayback");
     let session = player3
         .PlaybackSession()
@@ -818,7 +818,7 @@ fn video_element(
         .SetMediaPlayer(&player)
         .expect("MediaPlayerElement::SetMediaPlayer");
 
-    if playback.playback_policy.power != PlaybackPowerPolicy::PlatformManaged {
+    if playback.playback_policy.get_power() != PlaybackPowerPolicy::PlatformManaged {
         if let Some(handler) = &playback.on_event {
             handler.call(Event::Error {
                 message: String::from(
@@ -830,8 +830,9 @@ fn video_element(
         playback.phase.set(PlaybackPhase::Failed);
     }
 
-    let initial_bitrate = u32::try_from(playback.playback_policy.network.initial_bandwidth().get())
-        .unwrap_or(u32::MAX);
+    let initial_bitrate =
+        u32::try_from(playback.playback_policy.network().initial_bandwidth().get())
+            .unwrap_or(u32::MAX);
 
     let (events, receiver) = async_channel::unbounded();
     let executor = renderer.executor().clone();

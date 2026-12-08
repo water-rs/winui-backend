@@ -10,7 +10,6 @@ use waterui_controls::badge::BadgeValue;
 use waterui_controls::list::ListConfig;
 use waterui_controls::slot::IconSlot;
 use waterui_core::id::Id;
-use waterui_core::views::{ViewSnapshot, Views};
 use waterui_core::{Environment, NativeView as _};
 use waterui_navigation::tab::{TabStyle, TabsLayout};
 use windows_core::{Interface, Ref, implement};
@@ -18,7 +17,6 @@ use windows_core::{Interface, Ref, implement};
 #[allow(clippy::wildcard_imports)] // the generated namespace
 use crate::bindings::*;
 use crate::component::WinUiNode;
-use crate::executor::enqueue_on_ui_thread;
 use crate::renderer::WinUiRenderer;
 use crate::util::{framework, store_event_revoker, store_watcher_guards};
 
@@ -207,7 +205,7 @@ pub(crate) fn render_tabs<C: ChildView<WinUiRenderer>>(
     let stretch_axis = layout.stretch_axis();
     let element = match layout.style() {
         TabStyle::Sidebar => render_sidebar_tabs(layout, env, renderer),
-        TabStyle::Automatic | TabStyle::TabBar => render_tab_view(layout, env, renderer),
+        _ => render_tab_view(layout, env, renderer),
     };
     WinUiNode::new(element, stretch_axis)
 }

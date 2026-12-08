@@ -2,7 +2,8 @@
 
 #![allow(clippy::inline_always, clippy::ref_as_ptr)] // generated `implement` macro items
 use waterui_core::layout::{
-    ProposalSize, Rect as LayoutRect, StretchAxis, SubView, ViewDimensions, measure_layout,
+    LayoutError, ProposalSize, Rect as LayoutRect, ResolvedExtent, StretchAxis, SubView,
+    ViewDimensions, measure_layout,
 };
 use windows_core::implement;
 
@@ -158,6 +159,14 @@ impl SubView for WinUiSubView {
             desired.height
         };
         ViewDimensions::new(waterui_core::layout::Size::new(width, height))
+    }
+
+    fn resolve_extent(
+        &self,
+        bounds: LayoutRect,
+        proposal: ProposalSize,
+    ) -> Result<ResolvedExtent, LayoutError> {
+        ResolvedExtent::centred(bounds, self.measure(proposal).size)
     }
 
     fn stretch_axis(&self) -> StretchAxis {

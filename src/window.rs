@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use nami::{Signal, SignalExt as _, signal::IntoComputed as _};
+use nami::{Signal, SignalExt as _};
 use waterui::window::{
     ResolvedWindowBackground, UserAttention, Window as WaterUiWindow, WindowBackground, WindowIcon,
     WindowLevel, WindowParts, WindowState, WindowStyle, WindowToolbar, resolve_background,
@@ -119,7 +119,7 @@ fn painted_background(
                 unreachable!("every material was mapped to an opaque background above")
             }
         })
-        .into_computed()
+        .computed()
 }
 
 /// Opens one `WinUI` `Window` for a `WaterUI` window description and keeps its

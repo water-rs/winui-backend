@@ -35,7 +35,7 @@ const WINRT_UNIX_EPOCH_OFFSET: i64 = 116_444_736_000_000_000 / 10;
 /// sentinels clamp to the edges of the `WinRT` `DateTime` range.
 fn to_winrt_datetime(value: DateTime) -> windows_time::DateTime {
     let unix_100ns = value
-        .to_zoned(jiff_tz())
+        .to_zoned_datetime(jiff_tz())
         .ok()
         .and_then(|zoned| i64::try_from(zoned.timestamp().as_nanosecond() / 100).ok())
         .unwrap_or_else(|| {
@@ -56,7 +56,7 @@ fn to_winrt_datetime(value: DateTime) -> windows_time::DateTime {
 fn from_winrt_datetime(value: windows_time::DateTime) -> DateTime {
     let unix_nanos = i128::from(value.universal_time - WINRT_UNIX_EPOCH_OFFSET) * 100;
     let timestamp = jiff_timestamp(unix_nanos);
-    timestamp.to_zoned(jiff_tz()).datetime()
+    timestamp.to_zoned_datetime(jiff_tz()).datetime()
 }
 
 fn jiff_tz() -> jiff::tz::TimeZone {

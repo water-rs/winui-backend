@@ -6,10 +6,10 @@ use std::rc::Rc;
 use nami::{Binding, Signal};
 use waterui_backend_core::ChildView;
 use waterui_controls::divider::Divider;
-use waterui_core::layout::{Point, StretchAxis, SubView as _};
+use waterui_core::layout::{Point, StretchAxis, SubView};
 use waterui_core::{Environment, NativeView as _};
 use waterui_layout::container::{FixedContainer, LazyContainer};
-use waterui_layout::scroll::{Axis, ScrollRequest, ScrollTarget, ScrollView};
+use waterui_layout::scroll::{Axis, ScrollTarget, ScrollView};
 use waterui_layout::spacer::Spacer;
 use windows_core::Interface;
 
@@ -145,11 +145,15 @@ pub(crate) fn render_scroll<C: ChildView<WinUiRenderer>>(
         let request = controller.request();
         let guard = generation.watch(move |_| {
             let request = request.snapshot();
+            let ScrollTarget::Point(target) = *request.target() else {
+                return;
+            };
+            let disable_animation = request.animation().is_none();
             let weak = weak.clone();
             let queue = queue.clone();
             enqueue_on_ui_thread(&queue, move || {
                 if let Some(viewer) = weak.upgrade() {
-                    apply_scroll_request(&viewer, axis, &request);
+                    apply_scroll_request(&viewer, axis, target, disable_animation);
                 }
             });
         });
@@ -224,10 +228,7 @@ fn report_offset(viewer: &ScrollViewer, offset: &Binding<Point>, last: &Cell<Poi
 /// Applies a controller request: a request without an animation jumps, and
 /// any animation plays the viewer's own animated scroll — the platform motion
 /// `Animation::Default` names.
-fn apply_scroll_request(viewer: &ScrollViewer, axis: Axis, request: &ScrollRequest<ScrollTarget>) {
-    let ScrollTarget::Point(target) = request.target() else {
-        return;
-    };
+fn apply_scroll_request(viewer: &ScrollViewer, axis: Axis, target: Point, disable_animation: bool) {
     let horizontal = match axis {
         Axis::Horizontal | Axis::All => Some(f64::from(target.x)),
         Axis::Vertical => None,
@@ -238,10 +239,5 @@ fn apply_scroll_request(viewer: &ScrollViewer, axis: Axis, request: &ScrollReque
         Axis::Horizontal => None,
         _ => panic!("unsupported scroll axis on the WinUI backend: {axis:?}"),
     };
-    let _ = viewer.ChangeViewWithOptionalAnimation(
-        horizontal,
-        vertical,
-        None,
-        request.animation().is_none(),
-    );
+    let _ = viewer.ChangeViewWithOptionalAnimation(horizontal, vertical, None, disable_animation);
 }

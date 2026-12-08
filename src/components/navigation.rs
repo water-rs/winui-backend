@@ -458,7 +458,7 @@ pub(crate) fn render_navigation_split<C: ChildView<WinUiRenderer>>(
         _style,
     ) = split.map_slots(C::into_child).into_parts();
 
-    let nav = crate::bindings::NavigationView::new().expect("NavigationView::new");
+    let nav = NavigationView::new().expect("NavigationView::new");
     let nav2 = nav
         .cast::<INavigationView2>()
         .expect("NavigationView supports INavigationView2");
