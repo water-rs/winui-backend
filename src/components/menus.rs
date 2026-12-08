@@ -10,8 +10,8 @@ use waterui::app::Quit;
 use waterui_backend_core::ChildView;
 use waterui_controls::context_menu::ResolvedContextMenu;
 use waterui_controls::menu::{
-    CloseWindowChord, CommandExt, MenuItem, NamedKey, ResolvedCommand, ResolvedMenu,
-    ResolvedMenuItem, ResolvedNestedMenu, Shortcut, ShortcutKey,
+    CloseWindowChord, CommandExt, MenuItem, ResolvedCommand, ResolvedMenu, ResolvedMenuItem,
+    ResolvedNestedMenu, Shortcut, ShortcutKey, ShortcutNamedKey,
 };
 use waterui_controls::slot::NoopSlot;
 use waterui_core::{Environment, Metadata, NativeView as _};
@@ -450,62 +450,53 @@ fn arm_shortcut(
 
 /// The virtual key a named shortcut key arms: the Win32 virtual-key code of
 /// the key, which `KeyboardAccelerator` takes as a `VirtualKey`.
-///
-/// # Panics
-///
-/// On a named key the platform's menu accelerators cannot arm.
-fn named_virtual_key(named: NamedKey) -> VirtualKey {
+const fn named_virtual_key(named: ShortcutNamedKey) -> VirtualKey {
     let code = match named {
-        NamedKey::Backspace => 0x08,
-        NamedKey::Tab => 0x09,
-        NamedKey::Clear => 0x0C,
-        NamedKey::Enter => 0x0D,
-        NamedKey::Pause => 0x13,
-        NamedKey::Escape => 0x1B,
-        NamedKey::PageUp => 0x21,
-        NamedKey::PageDown => 0x22,
-        NamedKey::End => 0x23,
-        NamedKey::Home => 0x24,
-        NamedKey::ArrowLeft => 0x25,
-        NamedKey::ArrowUp => 0x26,
-        NamedKey::ArrowRight => 0x27,
-        NamedKey::ArrowDown => 0x28,
-        NamedKey::Select => 0x29,
-        NamedKey::Print => 0x2A,
-        NamedKey::Execute => 0x2B,
-        NamedKey::PrintScreen => 0x2C,
-        NamedKey::Insert => 0x2D,
-        NamedKey::Delete => 0x2E,
-        NamedKey::Help => 0x2F,
-        NamedKey::ContextMenu => 0x5D,
-        NamedKey::F1 => 0x70,
-        NamedKey::F2 => 0x71,
-        NamedKey::F3 => 0x72,
-        NamedKey::F4 => 0x73,
-        NamedKey::F5 => 0x74,
-        NamedKey::F6 => 0x75,
-        NamedKey::F7 => 0x76,
-        NamedKey::F8 => 0x77,
-        NamedKey::F9 => 0x78,
-        NamedKey::F10 => 0x79,
-        NamedKey::F11 => 0x7A,
-        NamedKey::F12 => 0x7B,
-        NamedKey::F13 => 0x7C,
-        NamedKey::F14 => 0x7D,
-        NamedKey::F15 => 0x7E,
-        NamedKey::F16 => 0x7F,
-        NamedKey::F17 => 0x80,
-        NamedKey::F18 => 0x81,
-        NamedKey::F19 => 0x82,
-        NamedKey::F20 => 0x83,
-        NamedKey::F21 => 0x84,
-        NamedKey::F22 => 0x85,
-        NamedKey::F23 => 0x86,
-        NamedKey::F24 => 0x87,
-        _ => panic!(
-            "the shortcut key `{named}` has no Windows virtual key, so a WinUI menu accelerator \
-             cannot arm it; choose a key Windows menus support"
-        ),
+        ShortcutNamedKey::Backspace => 0x08,
+        ShortcutNamedKey::Tab => 0x09,
+        ShortcutNamedKey::Clear => 0x0C,
+        ShortcutNamedKey::Enter => 0x0D,
+        ShortcutNamedKey::Pause => 0x13,
+        ShortcutNamedKey::Escape => 0x1B,
+        ShortcutNamedKey::PageUp => 0x21,
+        ShortcutNamedKey::PageDown => 0x22,
+        ShortcutNamedKey::End => 0x23,
+        ShortcutNamedKey::Home => 0x24,
+        ShortcutNamedKey::ArrowLeft => 0x25,
+        ShortcutNamedKey::ArrowUp => 0x26,
+        ShortcutNamedKey::ArrowRight => 0x27,
+        ShortcutNamedKey::ArrowDown => 0x28,
+        ShortcutNamedKey::Select => 0x29,
+        ShortcutNamedKey::Execute => 0x2B,
+        ShortcutNamedKey::PrintScreen => 0x2C,
+        ShortcutNamedKey::Insert => 0x2D,
+        ShortcutNamedKey::Delete => 0x2E,
+        ShortcutNamedKey::Help => 0x2F,
+        ShortcutNamedKey::ContextMenu => 0x5D,
+        ShortcutNamedKey::F1 => 0x70,
+        ShortcutNamedKey::F2 => 0x71,
+        ShortcutNamedKey::F3 => 0x72,
+        ShortcutNamedKey::F4 => 0x73,
+        ShortcutNamedKey::F5 => 0x74,
+        ShortcutNamedKey::F6 => 0x75,
+        ShortcutNamedKey::F7 => 0x76,
+        ShortcutNamedKey::F8 => 0x77,
+        ShortcutNamedKey::F9 => 0x78,
+        ShortcutNamedKey::F10 => 0x79,
+        ShortcutNamedKey::F11 => 0x7A,
+        ShortcutNamedKey::F12 => 0x7B,
+        ShortcutNamedKey::F13 => 0x7C,
+        ShortcutNamedKey::F14 => 0x7D,
+        ShortcutNamedKey::F15 => 0x7E,
+        ShortcutNamedKey::F16 => 0x7F,
+        ShortcutNamedKey::F17 => 0x80,
+        ShortcutNamedKey::F18 => 0x81,
+        ShortcutNamedKey::F19 => 0x82,
+        ShortcutNamedKey::F20 => 0x83,
+        ShortcutNamedKey::F21 => 0x84,
+        ShortcutNamedKey::F22 => 0x85,
+        ShortcutNamedKey::F23 => 0x86,
+        ShortcutNamedKey::F24 => 0x87,
     };
     VirtualKey(code)
 }
@@ -522,7 +513,7 @@ fn named_virtual_key(named: NamedKey) -> VirtualKey {
 /// shortcut is on a named key Windows menus cannot arm.
 fn accelerator_chord(shortcut: &Shortcut) -> Option<(VirtualKey, VirtualKeyModifiers)> {
     let virtual_key = match shortcut.key() {
-        ShortcutKey::Named(named) => named_virtual_key(named.to_named_key()),
+        ShortcutKey::Named(named) => named_virtual_key(*named),
         ShortcutKey::Character(character) => character_virtual_key(*character)?,
     };
     let modifiers = shortcut.modifiers();
@@ -671,7 +662,7 @@ fn fill_menu_bar_item<S: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use waterui_controls::menu::{NamedKey, Shortcut};
+    use waterui_controls::menu::{Shortcut, ShortcutNamedKey};
 
     use super::accelerator_chord;
     use crate::bindings::{VirtualKey, VirtualKeyModifiers};
@@ -702,27 +693,21 @@ mod tests {
     #[test]
     fn named_keys_arm_their_virtual_key_and_show_their_hint() {
         assert_eq!(
-            accelerator_chord(&Shortcut::new(NamedKey::Delete).command()),
+            accelerator_chord(&Shortcut::new(ShortcutNamedKey::Delete).command()),
             Some((VirtualKey(0x2E), VirtualKeyModifiers::Control))
         );
         assert_eq!(
-            accelerator_chord(&Shortcut::new(NamedKey::F5)),
+            accelerator_chord(&Shortcut::new(ShortcutNamedKey::F5)),
             Some((VirtualKey(0x74), VirtualKeyModifiers::None))
         );
         assert_eq!(
-            Shortcut::new(NamedKey::Delete)
+            Shortcut::new(ShortcutNamedKey::Delete)
                 .command()
                 .shift()
                 .to_string(),
             "Ctrl+Shift+Del"
         );
-        assert_eq!(Shortcut::new(NamedKey::F5).to_string(), "F5");
-    }
-
-    #[test]
-    #[should_panic(expected = "has no Windows virtual key")]
-    fn named_keys_without_a_virtual_key_panic() {
-        accelerator_chord(&Shortcut::new(NamedKey::AudioVolumeUp));
+        assert_eq!(Shortcut::new(ShortcutNamedKey::F5).to_string(), "F5");
     }
 
     /// `!` is Shift+1 on the US layout the CI runners use.
