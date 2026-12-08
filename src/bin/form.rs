@@ -72,7 +72,7 @@ mod example {
                 text("WaterUI Form Examples").title(),
                 #[cfg(feature = "gpu")]
                 vstack((
-                    text("Filter check").sub_headline(),
+                    text("Filter check").subheadline(),
                     text(
                         "Expected: a soft blurred cyan bar fading into the background; no sharp red edge",
                     )
@@ -86,11 +86,11 @@ mod example {
                 Divider,
                 spacer(),
                 vstack((
-                    text("Registration Form").sub_headline(),
+                    text("Registration Form").subheadline(),
                     "Using #[form] derive macro",
                     form(&registration),
                     Divider,
-                    text("Live Preview:").bold(),
+                    text("Live Preview:").bold(true),
                     text!(
                         "Name: {registration}",
                         registration = registration.project().full_name
@@ -105,11 +105,11 @@ mod example {
                 )),
                 spacer(),
                 vstack((
-                    text("App Settings").sub_headline(),
+                    text("App Settings").subheadline(),
                     "Another form with different field types",
                     form(&settings),
                     Divider,
-                    text("Current Settings:").bold(),
+                    text("Current Settings:").bold(true),
                     hstack((
                         "Dark Mode: ",
                         text!("{dark_mode}", dark_mode = settings.project().dark_mode),
@@ -124,7 +124,7 @@ mod example {
                 )),
                 spacer(),
                 vstack((
-                    text("Manual Form Controls").sub_headline(),
+                    text("Manual Form Controls").subheadline(),
                     "Building forms manually with individual controls",
                     TextField::new("Username", &custom_name).prompt("Enter your username"),
                     Toggle::new("Enable Feature", &custom_enabled),
@@ -132,7 +132,7 @@ mod example {
                     slider("Progress", &custom_slider),
                     progress(custom_slider.clone()),
                     Divider,
-                    text("Manual Controls Preview:").bold(),
+                    text("Manual Controls Preview:").bold(true),
                     text!("Username: {custom_name}"),
                     text!("Feature Enabled: {custom_enabled}"),
                     text!("Count: {custom_count}"),
