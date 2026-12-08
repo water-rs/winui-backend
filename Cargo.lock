@@ -1248,8 +1248,7 @@ dependencies = [
  "objc2-metal",
  "presser",
  "thiserror 2.0.21",
- "windows 0.58.0",
- "windows 0.62.2",
+ "windows",
 ]
 
 [[package]]
@@ -3903,7 +3902,7 @@ dependencies = [
  "waterui-text",
  "waterui-url",
  "waterui-video",
- "windows 0.62.2",
+ "windows",
  "windows-bindgen",
  "windows-collections 0.100.0",
  "windows-core 0.100.0",
@@ -4064,7 +4063,7 @@ dependencies = [
  "sync_wrapper",
  "thiserror 2.0.21",
  "wgpu",
- "windows 0.62.2",
+ "windows",
 ]
 
 [[package]]
@@ -4118,7 +4117,7 @@ dependencies = [
  "web-sys",
  "wgpu-naga-bridge",
  "wgpu-types",
- "windows 0.62.2",
+ "windows",
  "windows-core 0.62.2",
  "windows-result 0.4.1",
 ]
@@ -4156,16 +4155,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "windows"
-version = "0.58.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd04d41d93c4992d421894c18c8b43496aa748dd4c081bac0dc93eb0489272b6"
-dependencies = [
- "windows-core 0.58.0",
- "windows-targets 0.52.6",
 ]
 
 [[package]]
