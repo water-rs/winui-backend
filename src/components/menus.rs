@@ -14,7 +14,6 @@ use waterui_controls::menu::{
     ResolvedMenuItem, ResolvedNestedMenu, Shortcut, ShortcutKey,
 };
 use waterui_controls::slot::NoopSlot;
-use waterui_core::handler::ReportExtraction as _;
 use waterui_core::{Environment, Metadata, NativeView as _};
 use windows_core::Interface;
 
@@ -269,7 +268,7 @@ fn build_command_item<S>(
         let action = command.action().clone();
         let env = env.clone();
         arm_shortcut(&entry, shortcut, arming, move || {
-            action.call(&env).report();
+            action.run(&env);
         });
     }
 
@@ -277,7 +276,7 @@ fn build_command_item<S>(
     let env = env.clone();
     let revoker = entry
         .Click(move |_sender, _args| {
-            action.call(&env).report();
+            action.run(&env);
         })
         .expect("MenuFlyoutItem::Click");
     store_event_revoker(&framework(&entry.cast().expect("UIElement")), revoker);

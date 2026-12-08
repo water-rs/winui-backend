@@ -566,7 +566,7 @@ impl VideoCoordinator {
         this.live.set(live);
 
         for track in item.subtitle_tracks() {
-            if let Ok(uri) = Uri::CreateUri(track.source.as_str())
+            if let Ok(uri) = Uri::CreateUri(track.source().as_str())
                 && let Ok(timed) = TimedTextSource::CreateFromUri(&uri)
                 && let Ok(sources) = source
                     .cast::<IMediaSource2>()

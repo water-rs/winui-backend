@@ -140,13 +140,13 @@ fn apply_style(run: &Run, style: &Style, env: &Environment) {
     // Font and foreground setters live on `ITextElement`, not `Run`.
     let text = run.cast::<ITextElement>().expect("Run is a TextElement");
     let resolved: ResolvedFont = style.get_font().resolve(env).snapshot();
-    text.SetFontSize(f64::from(resolved.size.max(1.0)))
+    text.SetFontSize(f64::from(resolved.size().max(1.0)))
         .expect("TextElement::SetFontSize");
     text.SetFontWeight(WinUiFontWeight {
-        weight: font_weight_value(resolved.weight),
+        weight: font_weight_value(resolved.weight()),
     })
     .expect("TextElement::SetFontWeight");
-    if let Some(family) = resolved.family.as_ref() {
+    if let Some(family) = resolved.family() {
         let family = FontFamily::CreateInstanceWithName(family.as_str())
             .expect("FontFamily::CreateInstanceWithName");
         text.SetFontFamily(&family)

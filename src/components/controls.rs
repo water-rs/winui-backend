@@ -422,7 +422,7 @@ pub(crate) fn render_text_field<C: ChildView<WinUiRenderer>>(
                     && let Ok(args) = args.ok()
                     && args.Key().is_ok_and(|key| key == VirtualKey::Enter)
                 {
-                    on_submit.call(&env);
+                    on_submit.run(&env);
                     args.SetHandled(true)
                         .expect("KeyRoutedEventArgs::SetHandled");
                 }
