@@ -1,7 +1,6 @@
-//! The component abstraction every `WaterUI` view is rendered through.
+//! Realized `WinUI` nodes and custom layout/measurement host panels.
 
 #![allow(clippy::inline_always, clippy::ref_as_ptr)] // generated `implement` macro items
-use waterui_core::Environment;
 use waterui_core::layout::{
     ProposalSize, Rect as LayoutRect, StretchAxis, SubView, ViewDimensions, measure_layout,
 };
@@ -9,14 +8,76 @@ use windows_core::implement;
 
 #[allow(clippy::wildcard_imports)] // the generated namespace
 use crate::bindings::*;
-use crate::renderer::WinUiRenderer;
 
-/// Implemented by every `WaterUI` view type that maps onto a `WinUI` element.
-pub trait WinUiComponent {
-    /// Renders the view into a native `WinUI` element.
-    ///
-    /// `renderer` is used for recursive rendering of child views.
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement;
+/// A realized `WinUI` element paired with the layout metadata its parent
+/// container reads.
+#[derive(Debug, Clone)]
+pub struct WinUiNode {
+    pub(crate) element: UIElement,
+    pub(crate) stretch_axis: StretchAxis,
+    pub(crate) priority: i32,
+}
+
+impl WinUiNode {
+    /// Wraps a rendered element with its stretch axis and default priority (`0`).
+    #[must_use]
+    pub const fn new(element: UIElement, stretch_axis: StretchAxis) -> Self {
+        Self {
+            element,
+            stretch_axis,
+            priority: 0,
+        }
+    }
+
+    /// Wraps a rendered element that does not stretch on either axis.
+    #[must_use]
+    pub const fn fixed(element: UIElement) -> Self {
+        Self::new(element, StretchAxis::None)
+    }
+
+    /// Replaces the wrapped element while preserving layout properties.
+    #[must_use]
+    pub fn with_element(mut self, element: UIElement) -> Self {
+        self.element = element;
+        self
+    }
+
+    /// Overrides the layout priority.
+    #[must_use]
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    /// The realized `WinUI` element.
+    #[must_use]
+    pub const fn element(&self) -> &UIElement {
+        &self.element
+    }
+
+    /// Consumes this node and returns its `WinUI` element.
+    #[must_use]
+    pub fn into_element(self) -> UIElement {
+        self.element
+    }
+
+    /// The stretch axis declared by this node.
+    #[must_use]
+    pub const fn stretch_axis(&self) -> StretchAxis {
+        self.stretch_axis
+    }
+
+    /// The layout priority declared by this node.
+    #[must_use]
+    pub const fn priority(&self) -> i32 {
+        self.priority
+    }
+
+    /// Converts this realized node into a container [`WinUiSubView`].
+    #[must_use]
+    pub fn into_subview(self) -> WinUiSubView {
+        WinUiSubView::with_priority(self.element, self.stretch_axis, self.priority)
+    }
 }
 
 /// A `UIElement` paired with the layout information `WaterUI` needs to
@@ -32,12 +93,12 @@ pub struct WinUiSubView {
 }
 
 impl WinUiSubView {
-    /// Wraps a rendered element with its declared stretch axis.
-    pub fn new(element: UIElement, stretch_axis: StretchAxis) -> Self {
+    /// Wraps a rendered element with its declared stretch axis and priority.
+    pub fn with_priority(element: UIElement, stretch_axis: StretchAxis, priority: i32) -> Self {
         Self {
             element,
             stretch_axis,
-            priority: 0,
+            priority,
             arranging: std::cell::Cell::new(false),
         }
     }

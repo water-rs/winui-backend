@@ -1,24 +1,26 @@
-//! GPU content hosting: `GpuContentView` renders through wgpu into a
-//! `SwapChainPanel`, and `FilteredView` captures the wrapped visual through
-//! Composition into a shared GPU texture, runs the effect, and presents the
-//! result into an overlaying `SwapChainPanel`.
+//! GPU content hosting: `GpuContentLeaf` renders through `GpuContentRenderer`
+//! into a `SwapChainPanel`, and `FilteredView` captures the wrapped visual
+//! through Composition into a shared GPU texture, runs the effect, and presents
+//! the result into an overlaying `SwapChainPanel`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use executor_core::{LocalExecutor, Task};
-use waterui_core::Environment;
+use waterui_backend_core::ChildView;
 use waterui_core::layout::{ProposalSize, ViewDimensions};
-use waterui_graphics::draw::kurbo;
-use waterui_graphics::filter_view::ErasedEffect;
-use waterui_graphics::filtrate::{
-    EffectContext, EffectFrameClock, EffectInput, EffectOutput, ShapeTextures,
+use waterui_core::{Environment, NativeView as _};
+use waterui_graphics::OffscreenSize;
+use waterui_graphics::backend::cherenkov::Next;
+use waterui_graphics::backend::draw::kurbo;
+use waterui_graphics::backend::filtrate::{
+    EffectContext, EffectFrameClock, EffectInput, EffectOutput, PipelineCache,
 };
-use waterui_graphics::{
-    Context as GpuContext, FilteredView, Frame as GpuFrame, GpuContent, GpuContentView, GpuRuntime,
-    RedrawHandle, SurfaceInputEvent, SurfacePointerButton, wgpu,
+use waterui_graphics::backend::{ErasedEffect, FilteredView, GpuContentLeaf};
+use waterui_graphics::gpu::{
+    Display, FrameTime, GpuContentRenderer, GpuRuntime, RedrawHandle, wgpu,
 };
+use waterui_graphics::{SurfaceInputEvent, SurfacePointerButton};
 use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HMODULE};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -44,16 +46,17 @@ use windows_numerics::{Vector2, Vector3};
 
 #[allow(clippy::wildcard_imports)] // the generated namespace
 use crate::bindings::*;
+use crate::component::WinUiNode;
 use crate::renderer::WinUiRenderer;
 use crate::util::framework;
 
 /// Shared per-surface state mutated from event handlers and the render pump.
 struct SurfaceState {
-    /// The view: its per-frame UI hook and input handler live on it while
-    /// its content draws.
-    view: GpuContentView,
-    /// The `GpuContent` the view installed on this surface.
-    content: RefCell<Box<dyn GpuContent>>,
+    /// The leaf: its per-frame UI hook, measurement handle and input handler
+    /// live on it while the engine layer draws.
+    view: GpuContentLeaf,
+    /// The hosted Cherenkov layer renderer once its async setup finishes.
+    layer: RefCell<Option<GpuContentRenderer>>,
     /// The last constraints and dimensions returned to XAML.
     measured: RefCell<Option<(ProposalSize, ViewDimensions)>>,
     /// Physical pixel size of the swapchain.
@@ -65,12 +68,9 @@ struct SurfaceState {
     /// Buttons currently held, one bit per `SurfacePointerButton` —
     /// `PointerCanceled`/`PointerCaptureLost` synthesize releases from it.
     buttons: Cell<u32>,
-    /// Clock feeding `Frame::elapsed`/`delta`.
-    last_frame: Cell<Option<Instant>>,
-    start: Instant,
 }
 
-/// Renders a `GpuContentView` into a `SwapChainPanel`.
+/// Renders a `GpuContentLeaf` into a `SwapChainPanel`.
 #[allow(
     clippy::too_many_lines,
     clippy::cast_possible_truncation,
@@ -80,9 +80,10 @@ struct SurfaceState {
 // `.max(1.0)`.
 pub(crate) fn render_gpu_content(
     renderer: &WinUiRenderer,
-    mut view: GpuContentView,
+    mut view: GpuContentLeaf,
     env: &Environment,
-) -> UIElement {
+) -> WinUiNode {
+    let stretch_axis = view.stretch_axis();
     let runtime = env
         .get::<GpuRuntime>()
         .expect("GpuRuntime missing from Environment; waterui-winui app startup installs it")
@@ -107,24 +108,22 @@ pub(crate) fn render_gpu_content(
         context.adapter(),
         view.resolved_hdr_preference(),
     );
-    let gpu_content = view.take_content();
+    let producer = view.take_engine_content();
 
     let state = Rc::new(SurfaceState {
         view,
-        content: RefCell::new(gpu_content),
+        layer: RefCell::new(None),
         measured: RefCell::new(None),
         size: Cell::new((0, 0)),
         scale: Cell::new(1.0),
         frame_pending: Cell::new(false),
         buttons: Cell::new(0),
-        last_frame: Cell::new(None),
-        start: Instant::now(),
     });
 
     let host_panel = crate::component::measured_host(&element, {
         let state = state.clone();
         move |proposal| {
-            let answer = state.content.borrow().measure(proposal);
+            let answer = state.view.measure(proposal);
             *state.measured.borrow_mut() = Some((proposal, answer.clone()));
             answer
         }
@@ -133,12 +132,11 @@ pub(crate) fn render_gpu_content(
     let host: UIElement = host_panel.cast().expect("MeasuredHost is a UIElement");
     let weak_host = host.downgrade().expect("MeasuredHost::downgrade");
 
-    // `GpuContent::setup` is synchronous and runs on the dispatcher thread.
-    // The `Context::redraw` handle it stashes may fire from any thread — a
-    // decoder, a signal watcher — so it captures only the channel `Sender`:
+    // The `RedrawHandle` stashed in the hosted layer may fire from any thread —
+    // a decoder, a signal watcher — so it captures only the channel `Sender`:
     // a `try_send` on the `bounded(1)` channel coalesces repeated requests
     // into one queued pump. A spawned task on the dispatcher owns a `Weak`
-    // back into the state — when the view drops, its content drops the
+    // back into the state — when the view drops, its hosted layer drops the
     // `Sender`, `recv` ends the loop, and nothing upgrades: a handle
     // outliving its view redraws nothing, with no reference cycle.
     {
@@ -152,6 +150,23 @@ pub(crate) fn render_gpu_content(
         renderer
             .executor()
             .spawn_local(async move {
+                let initial_size =
+                    OffscreenSize::try_from_pixels(1, 1).expect("1x1 is a valid offscreen size");
+                let layer = GpuContentRenderer::new(
+                    &runtime,
+                    runtime.context(),
+                    producer,
+                    initial_size,
+                    redraw,
+                )
+                .await
+                .expect("GpuContentRenderer::new failed");
+                if let Some(state) = weak.upgrade() {
+                    *state.layer.borrow_mut() = Some(layer);
+                    pump_frame(&surface, &runtime, &state, format);
+                } else {
+                    return;
+                }
                 while receiver.recv().await.is_ok() {
                     let Some(state) = weak.upgrade() else {
                         break;
@@ -162,7 +177,7 @@ pub(crate) fn render_gpu_content(
                         .as_ref()
                         .map(|(proposal, dimensions)| (*proposal, dimensions.clone()));
                     if let Some((proposal, previous)) = previous {
-                        let changed = state.content.borrow().measure(proposal) != previous;
+                        let changed = state.view.measure(proposal) != previous;
                         if changed && let Some(host) = weak_host.upgrade() {
                             host.InvalidateMeasure()
                                 .expect("UIElement::InvalidateMeasure");
@@ -172,16 +187,6 @@ pub(crate) fn render_gpu_content(
                 }
             })
             .detach();
-        // `context()` returns an owned `Arc`: the runtime may swap in a
-        // rebuilt context after device loss, so each frame of work pins
-        // one generation by holding it in a local.
-        state.content.borrow_mut().setup(&GpuContext {
-            adapter: context.adapter(),
-            device: context.device(),
-            queue: context.queue(),
-            format,
-            redraw,
-        });
     }
 
     let fe = framework(&element);
@@ -268,7 +273,7 @@ pub(crate) fn render_gpu_content(
         crate::util::store_event_revoker(&fe, revoker);
     }
 
-    host
+    WinUiNode::new(host, stretch_axis)
 }
 
 /// One bit per `SurfacePointerButton`, in declaration order — the tracked
@@ -444,8 +449,8 @@ fn configure(
     surface.configure(runtime.context().device(), &config);
 }
 
-/// Renders one frame when the surface is configured and no frame is
-/// already pending.
+/// Renders one frame when the surface is configured, the hosted layer is
+/// ready, and no frame is already pending.
 fn pump_frame(
     surface: &Rc<wgpu::Surface<'static>>,
     runtime: &GpuRuntime,
@@ -456,7 +461,10 @@ fn pump_frame(
         return;
     }
     let (width, height) = state.size.get();
-    if width == 0 || height == 0 {
+    let Some(size) = OffscreenSize::try_from_pixels(width, height) else {
+        return;
+    };
+    if state.layer.borrow().is_none() {
         return;
     }
     state.frame_pending.set(true);
@@ -477,34 +485,26 @@ fn pump_frame(
             panic!("SwapChainPanel frame acquisition raised a validation error")
         }
     };
-    let target = texture
-        .texture
-        .create_view(&wgpu::TextureViewDescriptor::default());
-
-    let now = Instant::now();
-    let delta = state
-        .last_frame
-        .replace(Some(now))
-        .map_or(Duration::ZERO, |last| now - last);
-    let elapsed = now - state.start;
 
     // The UI-side frame hook runs on this thread before the content draws.
     state.view.frame();
 
-    let context = runtime.context();
-    let mut frame = GpuFrame::new(
-        context.device(),
-        context.queue(),
-        &texture.texture,
-        &target,
-        format,
-        (width, height),
-        state.scale.get(),
-        (elapsed, delta),
-    );
-    state.content.borrow_mut().render(&mut frame);
-    let redraw = frame.redraw_requested();
-    context.queue().present(texture);
+    let display = Display {
+        scale: f64::from(state.scale.get()),
+        headroom: 1.0,
+    };
+    let redraw = {
+        let mut layer_guard = state.layer.borrow_mut();
+        let layer = layer_guard
+            .as_mut()
+            .expect("GpuContentRenderer initialized before pump");
+        let rendered = layer
+            .render_frame(size, display, FrameTime::now())
+            .expect("GpuContentRenderer::render_frame failed");
+        layer.composite(&rendered, &texture.texture, display);
+        !matches!(rendered.next(), Next::Idle)
+    };
+    runtime.context().queue().present(texture);
     state.frame_pending.set(false);
 
     if redraw {
@@ -530,6 +530,7 @@ fn pump_frame(
 /// Shared state for the `FilteredView` capture/present pump.
 struct FilterState {
     effect: RefCell<Box<dyn ErasedEffect>>,
+    pipelines: PipelineCache,
     clock: RefCell<EffectFrameClock>,
     busy: Cell<bool>,
     /// Whether `Effect::setup` compiled the pass graph.
@@ -542,24 +543,27 @@ struct FilterState {
     interop: RefCell<Option<FilterInterop>>,
 }
 
-/// `Native<FilteredView>`: capture the subtree each frame, run the effect,
+/// `Native<FilteredView<C>>`: capture the subtree each frame, run the effect,
 /// and present into an overlaying `SwapChainPanel`.
 ///
 /// A filtered subtree that is itself a `FilteredView` renders into its own
 /// overlay first — the outer Composition capture then includes the already
 /// filtered pixels, so effect chains need no special handling.
 // Flat capture/present wiring.
-pub(crate) fn render_filtered_view(
+pub(crate) fn render_filtered_view<C: ChildView<WinUiRenderer>>(
     renderer: &mut WinUiRenderer,
-    filtered: FilteredView,
+    filtered: FilteredView<C>,
     env: &Environment,
-) -> UIElement {
+) -> WinUiNode {
     let FilteredView {
         content,
         effect,
         guards,
     } = filtered;
-    let content = renderer.render_any(content, env);
+    let node = content.realize(renderer, env, ());
+    let stretch_axis = node.stretch_axis();
+    let priority = node.priority();
+    let content = node.into_element();
     // The subscriptions feeding the effect's reactive parameters live as
     // long as the realized element.
     crate::util::store_retained(&framework(&content), Box::new(guards));
@@ -612,6 +616,7 @@ pub(crate) fn render_filtered_view(
 
     let state = Rc::new(FilterState {
         effect: RefCell::new(effect.build()),
+        pipelines: PipelineCache::new(),
         clock: RefCell::new(EffectFrameClock::new()),
         busy: Cell::new(false),
         setup_done: Cell::new(false),
@@ -656,7 +661,7 @@ pub(crate) fn render_filtered_view(
         );
     }
 
-    grid.cast().expect("Grid is a UIElement")
+    WinUiNode::new(grid.cast().expect("Grid is a UIElement"), stretch_axis).with_priority(priority)
 }
 
 #[allow(
@@ -698,6 +703,7 @@ async fn filter_frame(
             queue: shared.queue(),
             input_format: wgpu::TextureFormat::Rgba16Float,
             output_format: wgpu::TextureFormat::Rgba16Float,
+            pipelines: &state.pipelines,
         };
         let setup_result = state.effect.borrow_mut().setup(&ctx).await;
         setup_result.expect("FilteredView effect setup failed");
@@ -837,9 +843,6 @@ async fn filter_frame(
     let input_view = targets
         .input
         .create_view(&wgpu::TextureViewDescriptor::default());
-    let effect_output_view = targets
-        .output
-        .create_view(&wgpu::TextureViewDescriptor::default());
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("waterui-winui filter encoder"),
     });
@@ -850,26 +853,14 @@ async fn filter_frame(
         &interop.conversion.pipeline,
         &targets.capture_to_input,
     );
-    let effect_input = EffectInput {
+    let effect_input = EffectInput::new(
         device,
-        queue: queue_wgpu,
-        texture: &targets.input,
-        view: input_view,
-        format: wgpu::TextureFormat::Rgba16Float,
-        width: pw,
-        height: ph,
-        timing: state.clock.borrow_mut().tick(),
-        shape: ShapeTextures::default(),
-    };
-    let effect_output = EffectOutput {
-        device,
-        queue: queue_wgpu,
-        texture: &targets.output,
-        view: effect_output_view,
-        format: wgpu::TextureFormat::Rgba16Float,
-        width: ow,
-        height: oh,
-    };
+        queue_wgpu,
+        &targets.input,
+        state.clock.borrow_mut().tick(),
+        scale as f32,
+    );
+    let effect_output = EffectOutput::new(device, queue_wgpu, &targets.output);
     if let Err(error) =
         state
             .effect

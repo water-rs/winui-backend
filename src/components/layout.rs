@@ -4,75 +4,89 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use nami::{Binding, Signal};
-use waterui::prelude::Divider;
-use waterui_core::layout::Point;
-use waterui_core::{Environment, Native};
+use waterui_backend_core::ChildView;
+use waterui_controls::divider::Divider;
+use waterui_core::layout::{Point, StretchAxis, SubView as _};
+use waterui_core::{Environment, NativeView as _};
 use waterui_layout::container::{FixedContainer, LazyContainer};
-use waterui_layout::scroll::{Axis, ScrollRequest, ScrollView, ScrollViewParts};
+use waterui_layout::scroll::{Axis, ScrollRequest, ScrollTarget, ScrollView};
 use waterui_layout::spacer::Spacer;
 use windows_core::Interface;
 
 #[allow(clippy::wildcard_imports)] // the generated namespace
 use crate::bindings::*;
-use crate::component::WinUiComponent;
+use crate::component::WinUiNode;
 use crate::executor::enqueue_on_ui_thread;
 use crate::layout::layout_panel;
 use crate::renderer::WinUiRenderer;
 use crate::util::{framework, materialize_views, render_subviews, store_watcher_guard};
 
-impl WinUiComponent for Native<Spacer> {
-    /// An invisible element that claims space through `StretchAxis`.
-    fn render(self, _env: &Environment, _renderer: &mut WinUiRenderer) -> UIElement {
-        // A spacer draws nothing; its parent's layout gives it a frame.
-        let element = crate::layout::empty_panel().expect("Grid::new");
-        element.cast().expect("Grid is a UIElement")
-    }
+/// Renders an invisible spacer element that claims space through `StretchAxis`.
+pub(crate) fn render_spacer(
+    spacer: Spacer,
+    _env: &Environment,
+    _renderer: &WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = spacer.stretch_axis();
+    // A spacer draws nothing; its parent's layout gives it a frame.
+    let element = crate::layout::empty_panel().expect("Grid::new");
+    WinUiNode::new(element.cast().expect("Grid is a UIElement"), stretch_axis)
 }
 
-impl WinUiComponent for Native<FixedContainer> {
-    /// Composes a `Panel` whose measure/arrange runs the `WaterUI` `Layout`.
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let (layout, contents) = self.into_inner().into_inner();
-        let subviews = render_subviews(contents, env, renderer);
-        let panel = layout_panel(layout, subviews).expect("layout panel");
-        panel.cast().expect("Panel is a UIElement")
-    }
+/// Composes a `Panel` whose measure/arrange runs the `WaterUI` `Layout`.
+pub(crate) fn render_fixed_container<C: ChildView<WinUiRenderer>>(
+    container: FixedContainer<Vec<C>>,
+    env: &Environment,
+    renderer: &mut WinUiRenderer,
+) -> WinUiNode {
+    let (layout, contents) = container.into_inner();
+    let subviews = render_subviews(contents, env, renderer);
+    let child_axes: Vec<StretchAxis> = subviews.iter().map(SubView::stretch_axis).collect();
+    let stretch_axis = layout.stretch_axis(&child_axes);
+    let panel = layout_panel(layout, subviews).expect("layout panel");
+    WinUiNode::new(panel.cast().expect("Panel is a UIElement"), stretch_axis)
 }
 
-impl WinUiComponent for Native<LazyContainer> {
-    /// Materializes the lazy collection eagerly into a layout panel.
-    ///
-    /// True view-materialization-on-demand needs `ItemsRepeater` with an
-    /// `IElementFactory` backed by the `AnyViews` store; the composed
-    /// `Panel` + `Layout` path is used first so that correctness is
-    /// established before virtualization.
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let (layout, contents) = self.into_inner().into_inner();
-        let views: Vec<waterui_core::AnyView> = materialize_views(&contents);
-        let subviews = render_subviews(views, env, renderer);
-        let panel = layout_panel(layout, subviews).expect("layout panel");
-        panel.cast().expect("Panel is a UIElement")
-    }
+/// Materializes the lazy collection eagerly into a layout panel.
+///
+/// True view-materialization-on-demand needs `ItemsRepeater` with an
+/// `IElementFactory` backed by the `AnyViews` store; the composed
+/// `Panel` + `Layout` path is used first so that correctness is
+/// established before virtualization.
+pub(crate) fn render_lazy_container<C: ChildView<WinUiRenderer>>(
+    container: LazyContainer<C>,
+    env: &Environment,
+    renderer: &mut WinUiRenderer,
+) -> WinUiNode {
+    let (layout, contents) = container.into_inner();
+    let views = materialize_views(&contents);
+    let subviews = render_subviews(views, env, renderer);
+    let child_axes: Vec<StretchAxis> = subviews.iter().map(SubView::stretch_axis).collect();
+    let stretch_axis = layout.stretch_axis(&child_axes);
+    let panel = layout_panel(layout, subviews).expect("layout panel");
+    WinUiNode::new(panel.cast().expect("Panel is a UIElement"), stretch_axis)
 }
 
-impl WinUiComponent for Divider {
-    /// A hairline separator — a `Rectangle` filled by the theme's divider
-    /// brush would need theme resource lookup; a 1-px `Border` with the
-    /// `DividerStrokeColorDefaultBrush` resource is the WinUI-native answer.
-    fn render(self, _env: &Environment, _renderer: &mut WinUiRenderer) -> UIElement {
-        let border = Border::new().expect("Border::new");
-        framework(&border.cast().expect("Border is a UIElement"))
-            .SetHeight(1.0)
-            .expect("FrameworkElement::SetHeight");
-        // `DividerStrokeColorDefaultBrush` is defined by the WinUI theme
-        // resources; fall back to a neutral gray if lookup fails at runtime.
-        let brush = theme_resource_brush("DividerStrokeColorDefaultBrush")
-            .or_else(|| theme_resource_brush("TextFillColorTertiaryBrush"));
-        if let Some(brush) = brush {
-            border.SetBackground(&brush).expect("Border::SetBackground");
-        }
-        border.cast().expect("Border is a UIElement")
+/// Renders a hairline separator as a 1-px `Border` using the WinUI theme's
+/// divider brush.
+pub(crate) fn render_divider(
+    divider: Divider,
+    _env: &Environment,
+    _renderer: &WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = divider.stretch_axis();
+    let border = Border::new().expect("Border::new");
+    framework(&border.cast().expect("Border is a UIElement"))
+        .SetHeight(1.0)
+        .expect("FrameworkElement::SetHeight");
+    // `DividerStrokeColorDefaultBrush` is defined by the WinUI theme
+    // resources; fall back to a neutral gray if lookup fails at runtime.
+    let brush = theme_resource_brush("DividerStrokeColorDefaultBrush")
+        .or_else(|| theme_resource_brush("TextFillColorTertiaryBrush"));
+    if let Some(brush) = brush {
+        border.SetBackground(&brush).expect("Border::SetBackground");
     }
+    WinUiNode::new(border.cast().expect("Border is a UIElement"), stretch_axis)
 }
 
 /// Looks up a `Brush` theme resource on the current `Application`.
@@ -90,65 +104,67 @@ fn theme_resource_brush(key: &str) -> Option<Brush> {
     map.Lookup(&key).ok()?.cast::<Brush>().ok()
 }
 
-impl WinUiComponent for Native<ScrollView> {
-    /// Renders `ScrollViewer` with axis-dependent scrollbar visibility.
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let ScrollViewParts {
-            axis,
-            content,
-            controller,
-            offset,
-            ..
-        } = self.into_inner().into_inner();
+/// Renders `ScrollViewer` with axis-dependent scrollbar visibility.
+pub(crate) fn render_scroll<C: ChildView<WinUiRenderer>>(
+    scroll: ScrollView<C>,
+    env: &Environment,
+    renderer: &mut WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = scroll.stretch_axis();
+    let (axis, content, controller, offset) = scroll.into_inner().into_parts();
 
-        let viewer = ScrollViewer::new().expect("ScrollViewer::new");
-        let (h, v) = match axis {
-            Axis::Horizontal => (ScrollBarVisibility::Auto, ScrollBarVisibility::Disabled),
-            Axis::Vertical => (ScrollBarVisibility::Disabled, ScrollBarVisibility::Auto),
-            Axis::All => (ScrollBarVisibility::Auto, ScrollBarVisibility::Auto),
-            _ => panic!("unsupported scroll axis on the WinUI backend: {axis:?}"),
-        };
-        viewer
-            .SetHorizontalScrollBarVisibility(h)
-            .expect("ScrollViewer::SetHorizontalScrollBarVisibility");
-        viewer
-            .SetVerticalScrollBarVisibility(v)
-            .expect("ScrollViewer::SetVerticalScrollBarVisibility");
+    let viewer = ScrollViewer::new().expect("ScrollViewer::new");
+    let (h, v) = match axis {
+        Axis::Horizontal => (ScrollBarVisibility::Auto, ScrollBarVisibility::Disabled),
+        Axis::Vertical => (ScrollBarVisibility::Disabled, ScrollBarVisibility::Auto),
+        Axis::All => (ScrollBarVisibility::Auto, ScrollBarVisibility::Auto),
+        _ => panic!("unsupported scroll axis on the WinUI backend: {axis:?}"),
+    };
+    viewer
+        .SetHorizontalScrollBarVisibility(h)
+        .expect("ScrollViewer::SetHorizontalScrollBarVisibility");
+    viewer
+        .SetVerticalScrollBarVisibility(v)
+        .expect("ScrollViewer::SetVerticalScrollBarVisibility");
 
-        let content = renderer.render_any(content, env);
-        viewer
-            .cast::<ContentControl>()
-            .expect("ScrollViewer is a ContentControl")
-            .SetContent(&content)
-            .expect("ContentControl::SetContent");
+    let content = content.realize(renderer, env, ()).into_element();
+    viewer
+        .cast::<ContentControl>()
+        .expect("ScrollViewer is a ContentControl")
+        .SetContent(&content)
+        .expect("ContentControl::SetContent");
 
-        if let Some(offset) = offset {
-            install_offset_reporting(&viewer, &offset);
-        }
-
-        if let Some(controller) = controller {
-            let queue = renderer.executor().queue().clone();
-            let weak = viewer.downgrade().expect("ScrollViewer supports weak refs");
-            let generation = controller.generation();
-            let request = controller.request();
-            let guard = generation.watch(move |_| {
-                let request = request.snapshot();
-                let weak = weak.clone();
-                let queue = queue.clone();
-                enqueue_on_ui_thread(&queue, move || {
-                    if let Some(viewer) = weak.upgrade() {
-                        apply_scroll_request(&viewer, axis, &request);
-                    }
-                });
-            });
-            let element: FrameworkElement =
-                viewer.cast().expect("ScrollViewer is a FrameworkElement");
-            store_watcher_guard(&element, guard);
-            return element.cast().expect("FrameworkElement is a UIElement");
-        }
-
-        viewer.cast().expect("ScrollViewer is a UIElement")
+    if let Some(offset) = offset {
+        install_offset_reporting(&viewer, &offset);
     }
+
+    if let Some(controller) = controller {
+        let queue = renderer.executor().queue().clone();
+        let weak = viewer.downgrade().expect("ScrollViewer supports weak refs");
+        let generation = controller.generation();
+        let request = controller.request();
+        let guard = generation.watch(move |_| {
+            let request = request.snapshot();
+            let weak = weak.clone();
+            let queue = queue.clone();
+            enqueue_on_ui_thread(&queue, move || {
+                if let Some(viewer) = weak.upgrade() {
+                    apply_scroll_request(&viewer, axis, &request);
+                }
+            });
+        });
+        let element: FrameworkElement = viewer.cast().expect("ScrollViewer is a FrameworkElement");
+        store_watcher_guard(&element, guard);
+        return WinUiNode::new(
+            element.cast().expect("FrameworkElement is a UIElement"),
+            stretch_axis,
+        );
+    }
+
+    WinUiNode::new(
+        viewer.cast().expect("ScrollViewer is a UIElement"),
+        stretch_axis,
+    )
 }
 
 /// `ScrollView::report_offset`: `HorizontalOffset`/`VerticalOffset` are the
@@ -208,8 +224,10 @@ fn report_offset(viewer: &ScrollViewer, offset: &Binding<Point>, last: &Cell<Poi
 /// Applies a controller request: a request without an animation jumps, and
 /// any animation plays the viewer's own animated scroll — the platform motion
 /// `Animation::Default` names.
-fn apply_scroll_request(viewer: &ScrollViewer, axis: Axis, request: &ScrollRequest<Point>) {
-    let target = request.target;
+fn apply_scroll_request(viewer: &ScrollViewer, axis: Axis, request: &ScrollRequest<ScrollTarget>) {
+    let ScrollTarget::Point(target) = request.target() else {
+        return;
+    };
     let horizontal = match axis {
         Axis::Horizontal | Axis::All => Some(f64::from(target.x)),
         Axis::Vertical => None,
@@ -224,6 +242,6 @@ fn apply_scroll_request(viewer: &ScrollViewer, axis: Axis, request: &ScrollReque
         horizontal,
         vertical,
         None,
-        request.animation.is_none(),
+        request.animation().is_none(),
     );
 }

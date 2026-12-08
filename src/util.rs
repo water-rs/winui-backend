@@ -5,10 +5,10 @@ use std::cell::RefCell;
 
 use nami::Signal;
 use nami::watcher::{BoxWatcherGuard, Context};
+use waterui_backend_core::ChildView;
+use waterui_core::Environment;
 use waterui_core::views::{ViewSnapshot, Views};
-use waterui_core::{AnyView, Environment, IgnorableMetadata, Metadata};
 use waterui_graphics::color::{WorkingColor, working};
-use waterui_layout::StretchAxis;
 use windows_core::{AsImpl, IInspectable, Interface, implement};
 
 #[allow(clippy::wildcard_imports)] // the generated namespace
@@ -175,121 +175,16 @@ pub fn solid_brush(color: &WorkingColor) -> windows_core::Result<SolidColorBrush
     Ok(brush)
 }
 
-/// Metadata wrappers that do not change a child's layout behavior.
-///
-/// Mirrors the GTK backend: stretching answers come from the semantic child,
-/// not from the metadata shell.
-fn passthrough_content(view: &AnyView) -> Option<&AnyView> {
-    use waterui::accessibility::{
-        AccessibilityChildren, AccessibilityHidden, AccessibilityLabel, AccessibilityRole,
-        AccessibilityState, AccessibilityStateSignal,
-    };
-    use waterui::background::MaterialBackground;
-    use waterui::border::Border;
-    use waterui::component::focus::Focused;
-    use waterui::cursor::Cursor;
-    use waterui::drag_drop::{Draggable, DropDestination};
-    use waterui::filter::Opacity;
-    use waterui::gesture::GestureObserver;
-    use waterui::interaction::Hittable;
-    use waterui::metadata::context_menu::ResolvedContextMenu;
-    use waterui::metadata::secure::{HighDynamicRange, Secure, StandardDynamicRange};
-    use waterui::navigation::{NavigationTransitionDestination, NavigationTransitionSource};
-    use waterui::style::{Offset, Rotation, Scale, Shadow};
-    use waterui_core::Retain;
-    use waterui_core::event::{LifeCycleHook, OnEvent};
-    use waterui_layout::safe_area::IgnoreSafeArea;
-    use waterui_shape::ClipShape;
-
-    macro_rules! passthrough_metadata_content {
-        ($($ty:ty),* $(,)?) => {
-            $(
-                if let Some(metadata) = view.downcast_ref::<Metadata<$ty>>() {
-                    return Some(&metadata.content);
-                }
-            )*
-        };
-    }
-    macro_rules! passthrough_ignorable_metadata_content {
-        ($($ty:ty),* $(,)?) => {
-            $(
-                if let Some(metadata) = view.downcast_ref::<IgnorableMetadata<$ty>>() {
-                    return Some(&metadata.content);
-                }
-            )*
-        };
-    }
-
-    passthrough_metadata_content!(
-        Environment,
-        Retain,
-        Opacity,
-        Scale,
-        Rotation,
-        Offset,
-        ClipShape,
-        Border,
-        Shadow,
-        Focused,
-        Hittable,
-        GestureObserver,
-        LifeCycleHook,
-        OnEvent,
-        Secure,
-        StandardDynamicRange,
-        HighDynamicRange,
-        Cursor,
-        IgnoreSafeArea,
-        ResolvedContextMenu,
-        Draggable,
-        DropDestination,
-        NavigationTransitionSource,
-        NavigationTransitionDestination
-    );
-    passthrough_ignorable_metadata_content!(
-        MaterialBackground,
-        AccessibilityLabel,
-        AccessibilityRole,
-        AccessibilityHidden,
-        AccessibilityChildren,
-        AccessibilityState,
-        AccessibilityStateSignal
-    );
-
-    // `FilteredView` is a view in its own right, not a `Metadata` wrapper,
-    // but its stretch answer still comes from the filtered content.
-    #[cfg(feature = "gpu")]
-    if let Some(filtered) = view.downcast_ref::<waterui_graphics::FilteredView>() {
-        return Some(&filtered.content);
-    }
-
-    None
-}
-
-/// Returns the stretch axis for layout, recursively unwrapping metadata
-/// wrappers.
-#[must_use]
-pub fn effective_stretch_axis(view: &AnyView) -> StretchAxis {
-    if let Some(content) = passthrough_content(view) {
-        return effective_stretch_axis(content);
-    }
-    view.stretch_axis()
-}
-
-/// Renders each child view into a [`WinUiSubView`](crate::component::WinUiSubView),
-/// taking the stretch axis from the view before it is consumed.
-pub fn render_subviews(
-    views: Vec<AnyView>,
+/// Realizes each child view into a [`WinUiSubView`](crate::component::WinUiSubView),
+/// preserving each child's stretch axis and layout priority.
+pub fn render_subviews<C: ChildView<crate::renderer::WinUiRenderer>>(
+    views: impl IntoIterator<Item = C>,
     env: &Environment,
     renderer: &mut crate::renderer::WinUiRenderer,
 ) -> Vec<crate::component::WinUiSubView> {
     views
         .into_iter()
-        .map(|view| {
-            let axis = effective_stretch_axis(&view);
-            let element = renderer.render_any(view, env);
-            crate::component::WinUiSubView::new(element, axis)
-        })
+        .map(|view| view.realize(renderer, env, ()).into_subview())
         .collect()
 }
 

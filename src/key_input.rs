@@ -6,7 +6,7 @@
 //! flag; the modifier chord is not on the event, so it is read straight from
 //! `GetKeyboardState`.
 
-use waterui_core::key::{Code, Key, Modifiers, NamedKey};
+use waterui_interaction::key::{Code, Key, Modifiers, NamedKey};
 
 use crate::bindings::{self, VirtualKey};
 

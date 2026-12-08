@@ -1,11 +1,13 @@
 //! Picker controls: option pickers, date/time pickers, color picker.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use nami::Signal;
+use waterui_backend_core::ChildView;
 use waterui_core::id::Id;
-use waterui_core::{Environment, Native};
+use waterui_core::{Environment, NativeView as _};
 use waterui_form::picker::color::ColorPickerConfig;
 use waterui_form::picker::date::{Date, DatePickerConfig, DatePickerType, DateTime};
 use waterui_form::picker::multi_date::MultiDatePickerConfig;
@@ -14,7 +16,7 @@ use windows_core::Interface;
 
 #[allow(clippy::wildcard_imports)] // the generated namespace
 use crate::bindings::*;
-use crate::component::WinUiComponent;
+use crate::component::WinUiNode;
 use crate::executor::enqueue_on_ui_thread;
 use crate::renderer::WinUiRenderer;
 use crate::util::{
@@ -80,7 +82,7 @@ fn item_element(item: &PickerItem<Id>, env: &Environment) -> TextBlock {
     let text = item
         .content
         .resolve(env)
-        .content
+        .content()
         .snapshot()
         .to_plain()
         .to_string();
@@ -89,40 +91,38 @@ fn item_element(item: &PickerItem<Id>, env: &Environment) -> TextBlock {
     block
 }
 
-impl WinUiComponent for Native<PickerConfig> {
-    /// Renders the picker as `ComboBox` (menu/automatic), `RadioButtons`
-    /// (radio), or `SelectorBar` (segmented).
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let config = self.into_inner();
+/// Renders the picker as `ComboBox` (menu/automatic), `RadioButtons` (radio),
+/// or `SelectorBar` (segmented).
+pub(crate) fn render_picker<C: ChildView<WinUiRenderer>>(
+    config: PickerConfig<C>,
+    env: &Environment,
+    renderer: &WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = config.stretch_axis();
+    let ids: Rc<RefCell<Vec<Id>>> = Rc::new(RefCell::new(Vec::new()));
+    let element = match config.style() {
+        PickerStyle::Radio => render_radio_buttons(&config, &ids, env, renderer),
+        PickerStyle::Segmented => render_selector_bar(&config, &ids, env, renderer),
+        PickerStyle::Automatic | PickerStyle::Menu => {
+            render_combo_box(&config, &ids, env, renderer)
+        }
+        other => panic!("unsupported PickerStyle for the WinUI backend: {other:?}"),
+    };
 
-        let ids: Rc<RefCell<Vec<Id>>> = Rc::new(RefCell::new(Vec::new()));
-        let element = match config.style {
-            PickerStyle::Radio => render_radio_buttons(&config, &ids, env, renderer),
-            PickerStyle::Segmented => render_selector_bar(&config, &ids, env, renderer),
-            PickerStyle::Automatic | PickerStyle::Menu => {
-                render_combo_box(&config, &ids, env, renderer)
-            }
-            other => panic!("unsupported PickerStyle for the WinUI backend: {other:?}"),
-        };
-
-        // `Label::resolve` consumes the label, so it must run after the
-        // helpers that borrow `config`.
-        let accessibility = config
-            .label
-            .resolve(env)
-            .accessibility_label()
-            .snapshot()
-            .to_plain()
-            .to_string();
-        AutomationProperties::SetName(&framework(&element), accessibility.as_str())
-            .expect("AutomationProperties::SetName");
-        element
-    }
+    let accessibility = config
+        .label()
+        .accessibility_label()
+        .snapshot()
+        .to_plain()
+        .to_string();
+    AutomationProperties::SetName(&framework(&element), accessibility.as_str())
+        .expect("AutomationProperties::SetName");
+    WinUiNode::new(element, stretch_axis)
 }
 
 #[allow(clippy::too_many_lines)] // flat registration/wiring code
-fn render_combo_box(
-    config: &PickerConfig,
+fn render_combo_box<C>(
+    config: &PickerConfig<C>,
     ids: &Rc<RefCell<Vec<Id>>>,
     env: &Environment,
     renderer: &WinUiRenderer,
@@ -147,7 +147,7 @@ fn render_combo_box(
                 .expect("ItemCollection::Append");
         }
         *ids.borrow_mut() = list.iter().map(|item| item.tag).collect();
-        let current = config.selection.snapshot();
+        let current = config.selection().snapshot();
         let index = ids
             .borrow()
             .iter()
@@ -159,10 +159,10 @@ fn render_combo_box(
             .SetSelectedIndex(index)
             .expect("Selector::SetSelectedIndex");
     };
-    install_items(&config.items.snapshot());
+    install_items(&config.items().snapshot());
 
     // native -> binding
-    let selection = config.selection.clone();
+    let selection = config.selection().clone();
     let ids_for_event = ids.clone();
     let revoker = combo
         .cast::<Selector>()
@@ -200,7 +200,7 @@ fn render_combo_box(
     let weak = combo.downgrade().expect("ComboBox supports weak refs");
     let ids_for_watch = ids.clone();
     let selection_guard = {
-        let binding = config.selection.clone();
+        let binding = config.selection().clone();
         subscribe_then_get(&binding, move |ctx| {
             let value = ctx.into_value();
             let weak = weak.clone();
@@ -228,7 +228,7 @@ fn render_combo_box(
     let ui = renderer.ui_thread().clone();
     let env_for_items = env.clone();
     let ids_for_items = ids.clone();
-    let items_guard = config.items.watch(move |ctx| {
+    let items_guard = config.items().watch(move |ctx| {
         let list = ctx.into_value();
         let weak = weak.clone();
         let ui = ui.clone();
@@ -264,8 +264,8 @@ fn render_combo_box(
     combo.cast().expect("ComboBox is a UIElement")
 }
 
-fn render_radio_buttons(
-    config: &PickerConfig,
+fn render_radio_buttons<C>(
+    config: &PickerConfig<C>,
     ids: &Rc<RefCell<Vec<Id>>>,
     env: &Environment,
     renderer: &WinUiRenderer,
@@ -289,7 +289,7 @@ fn render_radio_buttons(
                 .expect("ItemCollection::Append");
         }
         *ids.borrow_mut() = list.iter().map(|item| item.tag).collect();
-        let current = config.selection.snapshot();
+        let current = config.selection().snapshot();
         let index = ids
             .borrow()
             .iter()
@@ -299,9 +299,9 @@ fn render_radio_buttons(
             .SetSelectedIndex(index)
             .expect("RadioButtons::SetSelectedIndex");
     };
-    install_items(&config.items.snapshot());
+    install_items(&config.items().snapshot());
 
-    let selection = config.selection.clone();
+    let selection = config.selection().clone();
     let ids_for_event = ids.clone();
     let revoker = radio
         .SelectionChanged(move |sender, _args| {
@@ -328,7 +328,7 @@ fn render_radio_buttons(
     let ui = renderer.ui_thread().clone();
     let weak = radio.downgrade().expect("RadioButtons supports weak refs");
     let ids_for_watch = ids.clone();
-    let selection_guard = subscribe_then_get(&config.selection, move |ctx| {
+    let selection_guard = subscribe_then_get(config.selection(), move |ctx| {
         let value = ctx.into_value();
         let weak = weak.clone();
         let ui = ui.clone();
@@ -355,8 +355,8 @@ fn render_radio_buttons(
     radio.cast().expect("RadioButtons is a UIElement")
 }
 
-fn render_selector_bar(
-    config: &PickerConfig,
+fn render_selector_bar<C>(
+    config: &PickerConfig<C>,
     ids: &Rc<RefCell<Vec<Id>>>,
     env: &Environment,
     renderer: &WinUiRenderer,
@@ -372,7 +372,7 @@ fn render_selector_bar(
             let text = item
                 .content
                 .resolve(env)
-                .content
+                .content()
                 .snapshot()
                 .to_plain()
                 .to_string();
@@ -382,7 +382,7 @@ fn render_selector_bar(
             items_collection.Append(&entry).expect("IVector::Append");
         }
         *ids.borrow_mut() = list.iter().map(|item| item.tag).collect();
-        let current = config.selection.snapshot();
+        let current = config.selection().snapshot();
         if let Some(index) = ids.borrow().iter().position(|id| *id == current) {
             let selected = items_collection
                 .GetAt(u32::try_from(index).expect("index fits u32"))
@@ -391,9 +391,9 @@ fn render_selector_bar(
                 .expect("SelectorBar::SetSelectedItem");
         }
     };
-    install_items(&config.items.snapshot());
+    install_items(&config.items().snapshot());
 
-    let selection = config.selection.clone();
+    let selection = config.selection().clone();
     let ids_for_event = ids.clone();
     let items_for_event = items_collection.clone();
     let revoker = bar
@@ -423,7 +423,7 @@ fn render_selector_bar(
     let ui = renderer.ui_thread().clone();
     let weak = bar.downgrade().expect("SelectorBar supports weak refs");
     let ids_for_watch = ids.clone();
-    let selection_guard = subscribe_then_get(&config.selection, move |ctx| {
+    let selection_guard = subscribe_then_get(config.selection(), move |ctx| {
         let value = ctx.into_value();
         let weak = weak.clone();
         let ui = ui.clone();
@@ -450,75 +450,158 @@ fn render_selector_bar(
     bar.cast().expect("SelectorBar is a UIElement")
 }
 
-impl WinUiComponent for Native<DatePickerConfig> {
-    /// Renders a `CalendarDatePicker`, plus a `TimePicker` when the picker
-    /// type includes a time component.
-    #[allow(clippy::too_many_lines)] // flat registration/wiring code
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let config = self.into_inner();
-        let wants_time = !matches!(config.ty, DatePickerType::Date);
+/// Renders a `CalendarDatePicker`, plus a `TimePicker` when the picker type
+/// includes a time component.
+#[allow(clippy::too_many_lines)] // flat registration/wiring code
+pub(crate) fn render_date_picker<C: ChildView<WinUiRenderer>>(
+    config: DatePickerConfig<C>,
+    env: &Environment,
+    renderer: &mut WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = config.stretch_axis();
+    let wants_time = !matches!(config.ty(), DatePickerType::Date);
 
-        let panel = StackPanel::new().expect("StackPanel::new");
-        panel
-            .SetOrientation(Orientation::Vertical)
-            .expect("StackPanel::SetOrientation");
-        panel.SetSpacing(6.0).expect("StackPanel::SetSpacing");
+    let panel = StackPanel::new().expect("StackPanel::new");
+    panel
+        .SetOrientation(Orientation::Vertical)
+        .expect("StackPanel::SetOrientation");
+    panel.SetSpacing(6.0).expect("StackPanel::SetSpacing");
 
-        let label = renderer.render(config.label, env);
-        crate::util::children(&panel)
-            .Append(&label)
-            .expect("Append label");
+    let label = config
+        .label()
+        .build()
+        .realize(renderer, env, ())
+        .into_element();
+    crate::util::children(&panel)
+        .Append(&label)
+        .expect("Append label");
 
-        let row = StackPanel::new().expect("StackPanel::new");
-        row.SetOrientation(Orientation::Horizontal)
-            .expect("StackPanel::SetOrientation");
-        row.SetSpacing(8.0).expect("StackPanel::SetSpacing");
+    let row = StackPanel::new().expect("StackPanel::new");
+    row.SetOrientation(Orientation::Horizontal)
+        .expect("StackPanel::SetOrientation");
+    row.SetSpacing(8.0).expect("StackPanel::SetSpacing");
 
-        let date_picker = CalendarDatePicker::new().expect("CalendarDatePicker::new");
+    let date_picker = CalendarDatePicker::new().expect("CalendarDatePicker::new");
+    date_picker
+        .SetDate(Some(to_winrt_datetime(config.value().snapshot())))
+        .expect("CalendarDatePicker::SetDate");
+    let initial_range = config.range().snapshot();
+    date_picker
+        .SetMinDate(to_winrt_datetime(*initial_range.start()))
+        .expect("CalendarDatePicker::SetMinDate");
+    date_picker
+        .SetMaxDate(to_winrt_datetime(*initial_range.end()))
+        .expect("CalendarDatePicker::SetMaxDate");
+
+    let mut guards = Vec::new();
+    let mut revokers = Vec::new();
+
+    let queue = renderer.executor().queue().clone();
+    let weak = date_picker.downgrade().expect("weak ref");
+    guards.push(config.range().watch(move |ctx| {
+        let next = ctx.into_value();
+        let weak = weak.clone();
+        let queue = queue.clone();
+        enqueue_on_ui_thread(&queue, move || {
+            if let Some(picker) = weak.upgrade() {
+                picker
+                    .SetMinDate(to_winrt_datetime(*next.start()))
+                    .expect("CalendarDatePicker::SetMinDate");
+                picker
+                    .SetMaxDate(to_winrt_datetime(*next.end()))
+                    .expect("CalendarDatePicker::SetMaxDate");
+            }
+        });
+    }));
+
+    let value = config.value().clone();
+    revokers.push(
         date_picker
-            .SetDate(Some(to_winrt_datetime(config.value.snapshot())))
-            .expect("CalendarDatePicker::SetDate");
-        date_picker
-            .SetMinDate(to_winrt_datetime(*config.range.start()))
-            .expect("CalendarDatePicker::SetMinDate");
-        date_picker
-            .SetMaxDate(to_winrt_datetime(*config.range.end()))
-            .expect("CalendarDatePicker::SetMaxDate");
+            .DateChanged(move |_sender, args| {
+                let args = args.ok().expect("DateChanged args");
+                let new_date = args.NewDate().expect("DateChangedEventArgs::NewDate");
+                let current = value.snapshot();
+                let time = current.time();
+                let date = from_winrt_datetime(new_date).date();
+                value.set(date.at(
+                    time.hour(),
+                    time.minute(),
+                    time.second(),
+                    time.subsec_nanosecond(),
+                ));
+            })
+            .expect("CalendarDatePicker::DateChanged"),
+    );
 
-        let mut guards = Vec::new();
-        let mut revokers = Vec::new();
+    let queue = renderer.executor().queue().clone();
+    let weak = date_picker.downgrade().expect("weak ref");
+    guards.push(
+        subscribe_then_get(config.value(), move |ctx| {
+            let value = ctx.into_value();
+            let weak = weak.clone();
+            let queue = queue.clone();
+            enqueue_on_ui_thread(&queue, move || {
+                if let Some(picker) = weak.upgrade() {
+                    let winrt = to_winrt_datetime(value);
+                    if picker.Date().expect("Date") != winrt {
+                        picker.SetDate(Some(winrt)).expect("SetDate");
+                    }
+                }
+            });
+        })
+        .1,
+    );
 
-        let value = config.value.clone();
+    crate::util::children(&row)
+        .Append(&date_picker.cast::<UIElement>().expect("UIElement"))
+        .expect("Append date picker");
+
+    if wants_time {
+        let time_picker = TimePicker::new().expect("TimePicker::new");
+        let current = config.value().snapshot().time();
+        time_picker
+            .SetSelectedTime(Some(windows_time::TimeSpan {
+                duration: (i64::from(current.hour()) * 3600
+                    + i64::from(current.minute()) * 60
+                    + i64::from(current.second()))
+                    * 10_000_000,
+            }))
+            .expect("TimePicker::SetSelectedTime");
+
+        let value = config.value().clone();
         revokers.push(
-            date_picker
-                .DateChanged(move |_sender, args| {
-                    let args = args.ok().expect("DateChanged args");
-                    let new_date = args.NewDate().expect("DateChangedEventArgs::NewDate");
+            time_picker
+                .SelectedTimeChanged(move |_sender, args| {
+                    let args = args.ok().expect("SelectedTimeChanged args");
+                    let new_time = args.NewTime().expect("NewTime");
+                    let total_seconds = new_time.duration / 10_000_000;
+                    let hour = i8::try_from(total_seconds / 3600).expect("hour fits i8");
+                    let minute = i8::try_from((total_seconds % 3600) / 60).expect("minute fits i8");
+                    let second = i8::try_from(total_seconds % 60).expect("second fits i8");
                     let current = value.snapshot();
-                    let time = current.time();
-                    let date = from_winrt_datetime(new_date).date();
-                    value.set(date.at(
-                        time.hour(),
-                        time.minute(),
-                        time.second(),
-                        time.subsec_nanosecond(),
-                    ));
+                    value.set(current.date().at(hour, minute, second, 0));
                 })
-                .expect("CalendarDatePicker::DateChanged"),
+                .expect("TimePicker::SelectedTimeChanged"),
         );
 
         let queue = renderer.executor().queue().clone();
-        let weak = date_picker.downgrade().expect("weak ref");
+        let weak = time_picker.downgrade().expect("weak ref");
         guards.push(
-            subscribe_then_get(&config.value, move |ctx| {
+            subscribe_then_get(config.value(), move |ctx| {
                 let value = ctx.into_value();
                 let weak = weak.clone();
                 let queue = queue.clone();
                 enqueue_on_ui_thread(&queue, move || {
                     if let Some(picker) = weak.upgrade() {
-                        let winrt = to_winrt_datetime(value);
-                        if picker.Date().expect("Date") != winrt {
-                            picker.SetDate(Some(winrt)).expect("SetDate");
+                        let time = value.time();
+                        let span = windows_time::TimeSpan {
+                            duration: (i64::from(time.hour()) * 3600
+                                + i64::from(time.minute()) * 60
+                                + i64::from(time.second()))
+                                * 10_000_000,
+                        };
+                        if picker.SelectedTime().expect("SelectedTime") != span {
+                            picker.SetSelectedTime(Some(span)).expect("SetSelectedTime");
                         }
                     }
                 });
@@ -527,295 +610,274 @@ impl WinUiComponent for Native<DatePickerConfig> {
         );
 
         crate::util::children(&row)
-            .Append(&date_picker.cast::<UIElement>().expect("UIElement"))
-            .expect("Append date picker");
-
-        if wants_time {
-            let time_picker = TimePicker::new().expect("TimePicker::new");
-            let current = config.value.snapshot().time();
-            time_picker
-                .SetSelectedTime(Some(windows_time::TimeSpan {
-                    duration: (i64::from(current.hour()) * 3600
-                        + i64::from(current.minute()) * 60
-                        + i64::from(current.second()))
-                        * 10_000_000,
-                }))
-                .expect("TimePicker::SetSelectedTime");
-
-            let value = config.value.clone();
-            revokers.push(
-                time_picker
-                    .SelectedTimeChanged(move |_sender, args| {
-                        let args = args.ok().expect("SelectedTimeChanged args");
-                        let new_time = args.NewTime().expect("NewTime");
-                        let total_seconds = new_time.duration / 10_000_000;
-                        let hour = i8::try_from(total_seconds / 3600).expect("hour fits i8");
-                        let minute =
-                            i8::try_from((total_seconds % 3600) / 60).expect("minute fits i8");
-                        let second = i8::try_from(total_seconds % 60).expect("second fits i8");
-                        let current = value.snapshot();
-                        value.set(current.date().at(hour, minute, second, 0));
-                    })
-                    .expect("TimePicker::SelectedTimeChanged"),
-            );
-
-            let queue = renderer.executor().queue().clone();
-            let weak = time_picker.downgrade().expect("weak ref");
-            guards.push(
-                subscribe_then_get(&config.value, move |ctx| {
-                    let value = ctx.into_value();
-                    let weak = weak.clone();
-                    let queue = queue.clone();
-                    enqueue_on_ui_thread(&queue, move || {
-                        if let Some(picker) = weak.upgrade() {
-                            let time = value.time();
-                            let span = windows_time::TimeSpan {
-                                duration: (i64::from(time.hour()) * 3600
-                                    + i64::from(time.minute()) * 60
-                                    + i64::from(time.second()))
-                                    * 10_000_000,
-                            };
-                            if picker.SelectedTime().expect("SelectedTime") != span {
-                                picker.SetSelectedTime(Some(span)).expect("SetSelectedTime");
-                            }
-                        }
-                    });
-                })
-                .1,
-            );
-
-            crate::util::children(&row)
-                .Append(&time_picker.cast::<UIElement>().expect("UIElement"))
-                .expect("Append time picker");
-        }
-
-        crate::util::children(&panel)
-            .Append(&row.cast::<UIElement>().expect("UIElement"))
-            .expect("Append row");
-
-        let element = framework(&panel.cast().expect("UIElement"));
-        store_watcher_guards(&element, guards);
-        for revoker in revokers {
-            store_event_revoker(&element, revoker);
-        }
-        panel.cast().expect("StackPanel is a UIElement")
+            .Append(&time_picker.cast::<UIElement>().expect("UIElement"))
+            .expect("Append time picker");
     }
+
+    crate::util::children(&panel)
+        .Append(&row.cast::<UIElement>().expect("UIElement"))
+        .expect("Append row");
+
+    let element = framework(&panel.cast().expect("UIElement"));
+    store_watcher_guards(&element, guards);
+    for revoker in revokers {
+        store_event_revoker(&element, revoker);
+    }
+    WinUiNode::new(
+        panel.cast().expect("StackPanel is a UIElement"),
+        stretch_axis,
+    )
 }
 
-impl WinUiComponent for Native<MultiDatePickerConfig> {
-    /// Renders a multi-select `CalendarView`.
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let config = self.into_inner();
+/// Renders a multi-select `CalendarView`.
+pub(crate) fn render_multi_date_picker<C: ChildView<WinUiRenderer>>(
+    config: MultiDatePickerConfig<C>,
+    env: &Environment,
+    renderer: &mut WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = config.stretch_axis();
 
-        let panel = StackPanel::new().expect("StackPanel::new");
-        panel
-            .SetOrientation(Orientation::Vertical)
-            .expect("StackPanel::SetOrientation");
-        panel.SetSpacing(6.0).expect("StackPanel::SetSpacing");
+    let panel = StackPanel::new().expect("StackPanel::new");
+    panel
+        .SetOrientation(Orientation::Vertical)
+        .expect("StackPanel::SetOrientation");
+    panel.SetSpacing(6.0).expect("StackPanel::SetSpacing");
 
-        let label = renderer.render(config.label, env);
-        crate::util::children(&panel)
-            .Append(&label)
-            .expect("Append label");
+    let label = config
+        .label()
+        .build()
+        .realize(renderer, env, ())
+        .into_element();
+    crate::util::children(&panel)
+        .Append(&label)
+        .expect("Append label");
 
-        let calendar = CalendarView::new().expect("CalendarView::new");
-        calendar
-            .SetSelectionMode(CalendarViewSelectionMode::Multiple)
-            .expect("CalendarView::SetSelectionMode");
-        calendar
-            .SetMinDate(to_winrt_date(*config.range.start()))
-            .expect("CalendarView::SetMinDate");
-        calendar
-            .SetMaxDate(to_winrt_date(*config.range.end()))
-            .expect("CalendarView::SetMaxDate");
+    let calendar = CalendarView::new().expect("CalendarView::new");
+    calendar
+        .SetSelectionMode(CalendarViewSelectionMode::Multiple)
+        .expect("CalendarView::SetSelectionMode");
+    let initial_range = config.range().snapshot();
+    calendar
+        .SetMinDate(to_winrt_date(*initial_range.start()))
+        .expect("CalendarView::SetMinDate");
+    calendar
+        .SetMaxDate(to_winrt_date(*initial_range.end()))
+        .expect("CalendarView::SetMaxDate");
 
-        let selected: windows_collections::IVector<windows_time::DateTime> = crate::util::vector(
-            &calendar
-                .SelectedDates()
-                .expect("CalendarView::SelectedDates"),
-        );
-        for date in config.value.snapshot() {
-            selected
-                .Append(to_winrt_date(date))
-                .expect("IVector<DateTime>::Append");
-        }
-
-        let mut guards = Vec::new();
-        let mut revokers = Vec::new();
-
-        let value = config.value.clone();
-        let selected_for_event = selected.clone();
-        revokers.push(
-            calendar
-                .SelectedDatesChanged(move |_sender, _args| {
-                    let count = selected_for_event.Size().expect("IVector::Size");
-                    let mut dates = Vec::with_capacity(count as usize);
-                    for index in 0..count {
-                        let winrt = selected_for_event.GetAt(index).expect("IVector::GetAt");
-                        dates.push(from_winrt_date(winrt));
-                    }
-                    value.set(dates);
-                })
-                .expect("CalendarView::SelectedDatesChanged"),
-        );
-
-        let queue = renderer.executor().queue().clone();
-        let weak = calendar.downgrade().expect("weak ref");
-        guards.push(
-            subscribe_then_get(&config.value, move |ctx| {
-                let dates = ctx.into_value();
-                let weak = weak.clone();
-                let queue = queue.clone();
-                enqueue_on_ui_thread(&queue, move || {
-                    if let Some(calendar) = weak.upgrade() {
-                        let selected: windows_collections::IVector<windows_time::DateTime> =
-                            crate::util::vector(&calendar.SelectedDates().expect("SelectedDates"));
-                        selected.Clear().expect("IVector::Clear");
-                        for date in dates {
-                            selected
-                                .Append(to_winrt_date(date))
-                                .expect("IVector::Append");
-                        }
-                    }
-                });
-            })
-            .1,
-        );
-
-        crate::util::children(&panel)
-            .Append(&calendar.cast::<UIElement>().expect("UIElement"))
-            .expect("Append calendar");
-
-        let element = framework(&panel.cast().expect("UIElement"));
-        store_watcher_guards(&element, guards);
-        for revoker in revokers {
-            store_event_revoker(&element, revoker);
-        }
-        panel.cast().expect("StackPanel is a UIElement")
+    let selected: windows_collections::IVector<windows_time::DateTime> = crate::util::vector(
+        &calendar
+            .SelectedDates()
+            .expect("CalendarView::SelectedDates"),
+    );
+    for date in config.value().snapshot() {
+        selected
+            .Append(to_winrt_date(date))
+            .expect("IVector<DateTime>::Append");
     }
+
+    let mut guards = Vec::new();
+    let mut revokers = Vec::new();
+
+    let queue = renderer.executor().queue().clone();
+    let weak = calendar.downgrade().expect("weak ref");
+    guards.push(config.range().watch(move |ctx| {
+        let next = ctx.into_value();
+        let weak = weak.clone();
+        let queue = queue.clone();
+        enqueue_on_ui_thread(&queue, move || {
+            if let Some(calendar) = weak.upgrade() {
+                calendar
+                    .SetMinDate(to_winrt_date(*next.start()))
+                    .expect("CalendarView::SetMinDate");
+                calendar
+                    .SetMaxDate(to_winrt_date(*next.end()))
+                    .expect("CalendarView::SetMaxDate");
+            }
+        });
+    }));
+
+    let value = config.value().clone();
+    let selected_for_event = selected.clone();
+    revokers.push(
+        calendar
+            .SelectedDatesChanged(move |_sender, _args| {
+                let count = selected_for_event.Size().expect("IVector::Size");
+                let mut dates = BTreeSet::new();
+                for index in 0..count {
+                    let winrt = selected_for_event.GetAt(index).expect("IVector::GetAt");
+                    dates.insert(from_winrt_date(winrt));
+                }
+                value.set(dates);
+            })
+            .expect("CalendarView::SelectedDatesChanged"),
+    );
+
+    let queue = renderer.executor().queue().clone();
+    let weak = calendar.downgrade().expect("weak ref");
+    guards.push(
+        subscribe_then_get(config.value(), move |ctx| {
+            let dates = ctx.into_value();
+            let weak = weak.clone();
+            let queue = queue.clone();
+            enqueue_on_ui_thread(&queue, move || {
+                if let Some(calendar) = weak.upgrade() {
+                    let selected: windows_collections::IVector<windows_time::DateTime> =
+                        crate::util::vector(&calendar.SelectedDates().expect("SelectedDates"));
+                    selected.Clear().expect("IVector::Clear");
+                    for date in dates {
+                        selected
+                            .Append(to_winrt_date(date))
+                            .expect("IVector::Append");
+                    }
+                }
+            });
+        })
+        .1,
+    );
+
+    crate::util::children(&panel)
+        .Append(&calendar.cast::<UIElement>().expect("UIElement"))
+        .expect("Append calendar");
+
+    let element = framework(&panel.cast().expect("UIElement"));
+    store_watcher_guards(&element, guards);
+    for revoker in revokers {
+        store_event_revoker(&element, revoker);
+    }
+    WinUiNode::new(
+        panel.cast().expect("StackPanel is a UIElement"),
+        stretch_axis,
+    )
 }
 
-impl WinUiComponent for Native<ColorPickerConfig> {
-    /// Renders a `DropDownButton` whose flyout hosts a `ColorPicker`.
-    #[allow(clippy::too_many_lines)] // flat registration/wiring code
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let config = self.into_inner();
+/// Renders a `DropDownButton` whose flyout hosts a `ColorPicker`.
+#[allow(clippy::too_many_lines)] // flat registration/wiring code
+pub(crate) fn render_color_picker<C: ChildView<WinUiRenderer>>(
+    config: ColorPickerConfig<C>,
+    env: &Environment,
+    renderer: &mut WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = config.stretch_axis();
 
-        let panel = StackPanel::new().expect("StackPanel::new");
-        panel
-            .SetOrientation(Orientation::Vertical)
-            .expect("StackPanel::SetOrientation");
-        panel.SetSpacing(6.0).expect("StackPanel::SetSpacing");
+    let panel = StackPanel::new().expect("StackPanel::new");
+    panel
+        .SetOrientation(Orientation::Vertical)
+        .expect("StackPanel::SetOrientation");
+    panel.SetSpacing(6.0).expect("StackPanel::SetSpacing");
 
-        let label = renderer.render(config.label, env);
-        crate::util::children(&panel)
-            .Append(&label)
-            .expect("Append label");
+    let label = config
+        .label()
+        .build()
+        .realize(renderer, env, ())
+        .into_element();
+    crate::util::children(&panel)
+        .Append(&label)
+        .expect("Append label");
 
-        let picker = ColorPicker::new().expect("ColorPicker::new");
+    let picker = ColorPicker::new().expect("ColorPicker::new");
+    picker
+        .SetIsAlphaEnabled(config.support_alpha())
+        .expect("ColorPicker::SetIsAlphaEnabled");
+    let initial = config.value().snapshot().resolve(env).snapshot();
+    picker
+        .SetColor(working_color_to_winui(&initial))
+        .expect("ColorPicker::SetColor");
+
+    let flyout = Flyout::new().expect("Flyout::new");
+    flyout
+        .SetContent(&picker.cast::<UIElement>().expect("UIElement"))
+        .expect("Flyout::SetContent");
+
+    let button = DropDownButton::new().expect("DropDownButton::new");
+    button
+        .cast::<IButton>()
+        .expect("DropDownButton is an IButton")
+        .SetFlyout(&flyout)
+        .expect("IButton::SetFlyout");
+    let swatch = Border::new().expect("Border::new");
+    let swatch_fe = framework(&swatch.cast::<UIElement>().expect("UIElement"));
+    swatch_fe
+        .SetWidth(40.0)
+        .expect("FrameworkElement::SetWidth");
+    swatch_fe
+        .SetHeight(24.0)
+        .expect("FrameworkElement::SetHeight");
+    swatch
+        .SetBackground(&crate::util::solid_brush(&initial).expect("SolidColorBrush"))
+        .expect("Border::SetBackground");
+    swatch
+        .SetCornerRadius(CornerRadius {
+            top_left: 4.0,
+            top_right: 4.0,
+            bottom_right: 4.0,
+            bottom_left: 4.0,
+        })
+        .expect("Border::SetCornerRadius");
+    button
+        .cast::<ContentControl>()
+        .expect("DropDownButton is a ContentControl")
+        .SetContent(&swatch.cast::<UIElement>().expect("UIElement"))
+        .expect("ContentControl::SetContent");
+
+    let mut guards = Vec::new();
+    let mut revokers = Vec::new();
+
+    let value = config.value().clone();
+    revokers.push(
         picker
-            .SetIsAlphaEnabled(config.support_alpha)
-            .expect("ColorPicker::SetIsAlphaEnabled");
-        let initial = config.value.snapshot().resolve(env).snapshot();
-        picker
-            .SetColor(working_color_to_winui(&initial))
-            .expect("ColorPicker::SetColor");
-
-        let flyout = Flyout::new().expect("Flyout::new");
-        flyout
-            .SetContent(&picker.cast::<UIElement>().expect("UIElement"))
-            .expect("Flyout::SetContent");
-
-        let button = DropDownButton::new().expect("DropDownButton::new");
-        button
-            .cast::<IButton>()
-            .expect("DropDownButton is an IButton")
-            .SetFlyout(&flyout)
-            .expect("IButton::SetFlyout");
-        let swatch = Border::new().expect("Border::new");
-        let swatch_fe = framework(&swatch.cast::<UIElement>().expect("UIElement"));
-        swatch_fe
-            .SetWidth(40.0)
-            .expect("FrameworkElement::SetWidth");
-        swatch_fe
-            .SetHeight(24.0)
-            .expect("FrameworkElement::SetHeight");
-        swatch
-            .SetBackground(&crate::util::solid_brush(&initial).expect("SolidColorBrush"))
-            .expect("Border::SetBackground");
-        swatch
-            .SetCornerRadius(CornerRadius {
-                top_left: 4.0,
-                top_right: 4.0,
-                bottom_right: 4.0,
-                bottom_left: 4.0,
+            .ColorChanged(move |_sender, args| {
+                let args = args.ok().expect("ColorChanged args");
+                let color = args.NewColor().expect("ColorChangedEventArgs::NewColor");
+                value.set(
+                    waterui_graphics::color::Color::srgb_f32(
+                        f32::from(color.r) / 255.0,
+                        f32::from(color.g) / 255.0,
+                        f32::from(color.b) / 255.0,
+                    )
+                    .with_opacity(f32::from(color.a) / 255.0),
+                );
             })
-            .expect("Border::SetCornerRadius");
-        button
-            .cast::<ContentControl>()
-            .expect("DropDownButton is a ContentControl")
-            .SetContent(&swatch.cast::<UIElement>().expect("UIElement"))
-            .expect("ContentControl::SetContent");
+            .expect("ColorPicker::ColorChanged"),
+    );
 
-        let mut guards = Vec::new();
-        let mut revokers = Vec::new();
+    let queue = renderer.executor().queue().clone();
+    let weak_picker = picker.downgrade().expect("weak ref");
+    let weak_swatch = swatch.downgrade().expect("weak ref");
+    let env_for_watch = env.clone();
+    guards.push(
+        subscribe_then_get(config.value(), move |ctx| {
+            let color = ctx.into_value().resolve(&env_for_watch).snapshot();
+            let weak_picker = weak_picker.clone();
+            let weak_swatch = weak_swatch.clone();
+            let queue = queue.clone();
+            enqueue_on_ui_thread(&queue, move || {
+                let winui = working_color_to_winui(&color);
+                if let Some(picker) = weak_picker.upgrade()
+                    && picker.Color().expect("Color") != winui
+                {
+                    picker.SetColor(winui).expect("SetColor");
+                }
+                if let Some(swatch) = weak_swatch.upgrade() {
+                    swatch
+                        .SetBackground(&crate::util::solid_brush(&color).expect("SolidColorBrush"))
+                        .expect("Border::SetBackground");
+                }
+            });
+        })
+        .1,
+    );
 
-        let value = config.value.clone();
-        revokers.push(
-            picker
-                .ColorChanged(move |_sender, args| {
-                    let args = args.ok().expect("ColorChanged args");
-                    let color = args.NewColor().expect("ColorChangedEventArgs::NewColor");
-                    value.set(
-                        waterui_graphics::color::Color::srgb_f32(
-                            f32::from(color.r) / 255.0,
-                            f32::from(color.g) / 255.0,
-                            f32::from(color.b) / 255.0,
-                        )
-                        .with_opacity(f32::from(color.a) / 255.0),
-                    );
-                })
-                .expect("ColorPicker::ColorChanged"),
-        );
+    crate::util::children(&panel)
+        .Append(&button.cast::<UIElement>().expect("UIElement"))
+        .expect("Append button");
 
-        let queue = renderer.executor().queue().clone();
-        let weak_picker = picker.downgrade().expect("weak ref");
-        let weak_swatch = swatch.downgrade().expect("weak ref");
-        let env_for_watch = env.clone();
-        guards.push(
-            subscribe_then_get(&config.value, move |ctx| {
-                let color = ctx.into_value().resolve(&env_for_watch).snapshot();
-                let weak_picker = weak_picker.clone();
-                let weak_swatch = weak_swatch.clone();
-                let queue = queue.clone();
-                enqueue_on_ui_thread(&queue, move || {
-                    let winui = working_color_to_winui(&color);
-                    if let Some(picker) = weak_picker.upgrade()
-                        && picker.Color().expect("Color") != winui
-                    {
-                        picker.SetColor(winui).expect("SetColor");
-                    }
-                    if let Some(swatch) = weak_swatch.upgrade() {
-                        swatch
-                            .SetBackground(
-                                &crate::util::solid_brush(&color).expect("SolidColorBrush"),
-                            )
-                            .expect("Border::SetBackground");
-                    }
-                });
-            })
-            .1,
-        );
-
-        crate::util::children(&panel)
-            .Append(&button.cast::<UIElement>().expect("UIElement"))
-            .expect("Append button");
-
-        let element = framework(&panel.cast().expect("UIElement"));
-        store_watcher_guards(&element, guards);
-        for revoker in revokers {
-            store_event_revoker(&element, revoker);
-        }
-        panel.cast().expect("StackPanel is a UIElement")
+    let element = framework(&panel.cast().expect("UIElement"));
+    store_watcher_guards(&element, guards);
+    for revoker in revokers {
+        store_event_revoker(&element, revoker);
     }
+    WinUiNode::new(
+        panel.cast().expect("StackPanel is a UIElement"),
+        stretch_axis,
+    )
 }

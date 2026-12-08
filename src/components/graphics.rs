@@ -1,19 +1,17 @@
-//! Graphics views: colors, gradients, shapes, icons, GPU surfaces.
+//! Graphics views: colors, gradients, and shapes.
 
-use waterui_core::{Environment, Native};
+use waterui_core::{Environment, NativeView as _};
 use waterui_graphics::Gradient;
+use waterui_graphics::backend::draw::{
+    ColorStop, Extend, Interpolation, Paint, RadialGradient, kurbo,
+};
 use waterui_graphics::color::Color;
-use waterui_graphics::draw::{ColorStop, Extend, Interpolation, Paint, RadialGradient, kurbo};
-use waterui_icon::SystemIcon;
 use waterui_shape::{PathCommand, ResolvedShape};
 use windows_core::Interface;
 
-#[cfg(feature = "gpu")]
-use waterui_graphics::GpuContentView;
-
 #[allow(clippy::wildcard_imports)] // the generated namespace
 use crate::bindings::*;
-use crate::component::WinUiComponent;
+use crate::component::WinUiNode;
 use crate::executor::enqueue_on_ui_thread;
 use crate::renderer::WinUiRenderer;
 use crate::util::{solid_brush, store_watcher_guard, subscribe_then_get};
@@ -23,93 +21,126 @@ fn color_swatch() -> Border {
     Border::new().expect("Border::new")
 }
 
-impl WinUiComponent for Native<Color> {
-    /// Fills a `Border` with the resolved color, re-resolving on theme or
-    /// signal change.
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let resolved = self.into_inner().resolve(env);
-        let swatch = color_swatch();
-        let queue = renderer.executor().queue().clone();
-        let weak = swatch.downgrade().expect("Border supports weak refs");
-        let (initial, guard) = subscribe_then_get(&resolved, move |ctx| {
-            let color = ctx.into_value();
-            let weak = weak.clone();
-            let queue = queue.clone();
-            enqueue_on_ui_thread(&queue, move || {
-                if let Some(swatch) = weak.upgrade() {
-                    swatch
-                        .SetBackground(&solid_brush(&color).expect("SolidColorBrush"))
-                        .expect("Border::SetBackground");
-                }
-            });
+/// Fills a `Border` with the resolved color, re-resolving on theme or signal
+/// change.
+pub(crate) fn render_color(color: Color, env: &Environment, renderer: &WinUiRenderer) -> WinUiNode {
+    let stretch_axis = color.stretch_axis();
+    let resolved = color.resolve(env);
+    let swatch = color_swatch();
+    let queue = renderer.executor().queue().clone();
+    let weak = swatch.downgrade().expect("Border supports weak refs");
+    let (initial, guard) = subscribe_then_get(&resolved, move |ctx| {
+        let color = ctx.into_value();
+        let weak = weak.clone();
+        let queue = queue.clone();
+        enqueue_on_ui_thread(&queue, move || {
+            if let Some(swatch) = weak.upgrade() {
+                swatch
+                    .SetBackground(&solid_brush(&color).expect("SolidColorBrush"))
+                    .expect("Border::SetBackground");
+            }
         });
-        swatch
-            .SetBackground(&solid_brush(&initial).expect("SolidColorBrush"))
-            .expect("Border::SetBackground");
-        let element: FrameworkElement = swatch.cast().expect("Border is a FrameworkElement");
-        store_watcher_guard(&element, guard);
-        element.cast().expect("FrameworkElement is a UIElement")
+    });
+    swatch
+        .SetBackground(&solid_brush(&initial).expect("SolidColorBrush"))
+        .expect("Border::SetBackground");
+    let element: FrameworkElement = swatch.cast().expect("Border is a FrameworkElement");
+    store_watcher_guard(&element, guard);
+    WinUiNode::new(
+        element.cast().expect("FrameworkElement is a UIElement"),
+        stretch_axis,
+    )
+}
+
+/// Fills a `Border` with a `LinearGradientBrush` or `RadialGradientBrush`,
+/// re-resolving when stops or theme colors change.
+///
+/// Sweep and mesh gradients have no `WinUI` brush realization; they panic
+/// rather than silently degrading.
+pub(crate) fn render_gradient(
+    gradient: Gradient,
+    env: &Environment,
+    renderer: &WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = gradient.stretch_axis();
+    let resolved = gradient.resolve(env);
+    let swatch = color_swatch();
+    let element: FrameworkElement = swatch.cast().expect("Border is a FrameworkElement");
+    let queue = renderer.executor().queue().clone();
+    let weak = swatch.downgrade().expect("Border supports weak refs");
+    let (initial, guard) = subscribe_then_get(&resolved, move |ctx| {
+        let paint = ctx.into_value();
+        let weak = weak.clone();
+        let queue = queue.clone();
+        enqueue_on_ui_thread(&queue, move || {
+            if let Some(swatch) = weak.upgrade() {
+                let target: FrameworkElement = swatch.cast().expect("Border is a FrameworkElement");
+                let brush = paint_to_brush(&paint, &target);
+                swatch.SetBackground(&brush).expect("Border::SetBackground");
+            }
+        });
+    });
+    let brush = paint_to_brush(&initial, &element);
+    swatch.SetBackground(&brush).expect("Border::SetBackground");
+    store_watcher_guard(&element, guard);
+    WinUiNode::new(
+        element.cast().expect("FrameworkElement is a UIElement"),
+        stretch_axis,
+    )
+}
+
+/// Converts a Cherenkov [`Paint`] into a `WinUI` [`Brush`] bound to `target`.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "normalized gradient coordinates fit f32"
+)]
+fn paint_to_brush(paint: &Paint, target: &FrameworkElement) -> Brush {
+    match paint {
+        Paint::Solid(color) => solid_brush(color)
+            .expect("SolidColorBrush")
+            .cast()
+            .expect("SolidColorBrush is a Brush"),
+        Paint::Linear(linear) => {
+            let brush = LinearGradientBrush::new().expect("LinearGradientBrush::new");
+            brush
+                .SetStartPoint(Point {
+                    x: linear.start.x as f32,
+                    y: linear.start.y as f32,
+                })
+                .expect("LinearGradientBrush::SetStartPoint");
+            brush
+                .SetEndPoint(Point {
+                    x: linear.end.x as f32,
+                    y: linear.end.y as f32,
+                })
+                .expect("LinearGradientBrush::SetEndPoint");
+            let gradient_brush = brush
+                .cast::<IGradientBrush>()
+                .expect("LinearGradientBrush is an IGradientBrush");
+            gradient_brush
+                .SetColorInterpolationMode(color_interpolation_mode(linear.interpolation))
+                .expect("IGradientBrush::SetColorInterpolationMode");
+            gradient_brush
+                .SetSpreadMethod(spread_method(linear.extend))
+                .expect("IGradientBrush::SetSpreadMethod");
+            append_gradient_stops(
+                &gradient_brush
+                    .GradientStops()
+                    .expect("IGradientBrush::GradientStops"),
+                &linear.stops,
+            );
+            brush.cast().expect("LinearGradientBrush is a Brush")
+        }
+        Paint::Radial(radial) => radial_brush(radial, target),
+        Paint::Sweep(_) | Paint::Mesh(_) => {
+            panic!("sweep and mesh gradients have no WinUI brush realization")
+        }
+        _ => panic!("unsupported Paint variant on the WinUI backend"),
     }
 }
 
-impl WinUiComponent for Native<Gradient> {
-    /// Fills a `Border` with a `LinearGradientBrush` or `RadialGradientBrush`.
-    ///
-    /// Sweep and mesh gradients have no `WinUI` brush realization; they
-    /// panic rather than silently degrading.
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "normalized gradient coordinates fit f32"
-    )]
-    fn render(self, _env: &Environment, _renderer: &mut WinUiRenderer) -> UIElement {
-        let gradient = self.into_inner();
-        let swatch = color_swatch();
-
-        let brush: Brush = match gradient.paint() {
-            Paint::Linear(linear) => {
-                let brush = LinearGradientBrush::new().expect("LinearGradientBrush::new");
-                brush
-                    .SetStartPoint(Point {
-                        x: linear.start.x as f32,
-                        y: linear.start.y as f32,
-                    })
-                    .expect("LinearGradientBrush::SetStartPoint");
-                brush
-                    .SetEndPoint(Point {
-                        x: linear.end.x as f32,
-                        y: linear.end.y as f32,
-                    })
-                    .expect("LinearGradientBrush::SetEndPoint");
-                let gradient_brush = brush
-                    .cast::<IGradientBrush>()
-                    .expect("LinearGradientBrush is an IGradientBrush");
-                gradient_brush
-                    .SetColorInterpolationMode(color_interpolation_mode(linear.interpolation))
-                    .expect("IGradientBrush::SetColorInterpolationMode");
-                gradient_brush
-                    .SetSpreadMethod(spread_method(linear.extend))
-                    .expect("IGradientBrush::SetSpreadMethod");
-                append_gradient_stops(
-                    &gradient_brush
-                        .GradientStops()
-                        .expect("IGradientBrush::GradientStops"),
-                    &linear.stops,
-                );
-                brush.cast().expect("LinearGradientBrush is a Brush")
-            }
-            Paint::Radial(radial) => radial_brush(radial, &swatch),
-            Paint::Sweep(_) | Paint::Mesh(_) => {
-                panic!("sweep and mesh gradients have no WinUI brush realization")
-            }
-            _ => panic!("a native gradient must carry a gradient paint"),
-        };
-        swatch.SetBackground(&brush).expect("Border::SetBackground");
-        swatch.cast().expect("Border is a UIElement")
-    }
-}
-
-/// A `RadialGradientBrush` filling `swatch`, kept circular as it resizes.
-fn radial_brush(radial: &RadialGradient, swatch: &Border) -> Brush {
+/// A `RadialGradientBrush` filling `element`, kept circular as it resizes.
+fn radial_brush(radial: &RadialGradient, element: &FrameworkElement) -> Brush {
     // `Gradient::radial` always produces equal centres; the WinUI
     // brush has a single centre.
     assert!(
@@ -133,7 +164,6 @@ fn radial_brush(radial: &RadialGradient, swatch: &Border) -> Brush {
     // (`Gradient::radial` allows `start_radius > end_radius`).
     let radius = radial.start_radius.max(radial.end_radius);
     let center = radial.start_center;
-    let element: FrameworkElement = swatch.cast().expect("Border is a FrameworkElement");
     place_radial_brush(
         &brush,
         center,
@@ -318,43 +348,49 @@ fn append_gradient_stops<C: Interface>(stops: &C, gradient_stops: &[ColorStop]) 
     }
 }
 
-impl WinUiComponent for Native<ResolvedShape> {
-    /// Renders a `Path` from the resolved shape's command list.
-    fn render(self, _env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let shape = self.into_inner();
-        let path = Path::new().expect("Path::new");
-        // Fill/stretch live on `IShape`; `SetData` is `IPath` (deref target).
-        let shape_el = path.cast::<IShape>().expect("Path is a Shape");
-        shape_el
-            .SetStretch(Stretch::Fill)
-            .expect("IShape::SetStretch");
+/// Renders a `Path` from the resolved shape's command list.
+pub(crate) fn render_shape(
+    shape: ResolvedShape,
+    _env: &Environment,
+    renderer: &WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = shape.stretch_axis();
+    let path = Path::new().expect("Path::new");
+    // Fill/stretch live on `IShape`; `SetData` is `IPath` (deref target).
+    let shape_el = path.cast::<IShape>().expect("Path is a Shape");
+    shape_el
+        .SetStretch(Stretch::Fill)
+        .expect("IShape::SetStretch");
 
-        let geometry = build_path_geometry(&shape);
-        path.SetData(&geometry).expect("Path::SetData");
+    let geometry = build_path_geometry(&shape);
+    path.SetData(&geometry).expect("Path::SetData");
 
-        let fill = shape.fill;
-        let queue = renderer.executor().queue().clone();
-        let weak = shape_el.downgrade().expect("IShape supports weak refs");
-        let (initial, guard) = subscribe_then_get(&fill, move |ctx| {
-            let color = ctx.into_value();
-            let weak = weak.clone();
-            let queue = queue.clone();
-            enqueue_on_ui_thread(&queue, move || {
-                if let Some(shape) = weak.upgrade() {
-                    shape
-                        .SetFill(&solid_brush(&color).expect("SolidColorBrush"))
-                        .expect("IShape::SetFill");
-                }
-            });
+    let element: FrameworkElement = path.cast().expect("Path is a FrameworkElement");
+    let queue = renderer.executor().queue().clone();
+    let weak = path.downgrade().expect("Path supports weak refs");
+    let (initial, guard) = subscribe_then_get(shape.fill(), move |ctx| {
+        let paint = ctx.into_value();
+        let weak = weak.clone();
+        let queue = queue.clone();
+        enqueue_on_ui_thread(&queue, move || {
+            if let Some(path) = weak.upgrade() {
+                let target: FrameworkElement = path.cast().expect("Path is a FrameworkElement");
+                let brush = paint_to_brush(&paint, &target);
+                path.cast::<IShape>()
+                    .expect("Path is a Shape")
+                    .SetFill(&brush)
+                    .expect("IShape::SetFill");
+            }
         });
-        shape_el
-            .SetFill(&solid_brush(&initial).expect("SolidColorBrush"))
-            .expect("IShape::SetFill");
+    });
+    let brush = paint_to_brush(&initial, &element);
+    shape_el.SetFill(&brush).expect("IShape::SetFill");
 
-        let element: FrameworkElement = path.cast().expect("Path is a FrameworkElement");
-        store_watcher_guard(&element, guard);
-        element.cast().expect("FrameworkElement is a UIElement")
-    }
+    store_watcher_guard(&element, guard);
+    WinUiNode::new(
+        element.cast().expect("FrameworkElement is a UIElement"),
+        stretch_axis,
+    )
 }
 
 /// Builds a `PathGeometry` from `WaterUI` path commands.
@@ -403,7 +439,7 @@ fn build_path_geometry(shape: &ResolvedShape) -> PathGeometry {
         };
     }
 
-    for command in &shape.commands {
+    for command in shape.commands() {
         match *command {
             PathCommand::MoveTo { x, y } => {
                 if figure_open {
@@ -540,89 +576,6 @@ fn build_path_geometry(shape: &ResolvedShape) -> PathGeometry {
             .expect("PathFigureCollection::Append");
     }
     geometry
-}
-
-impl WinUiComponent for Native<SystemIcon> {
-    /// Maps the SF-Symbols-style name to a `SymbolIcon` glyph.
-    ///
-    /// Windows' Segoe Fluent Icons catalog is a real OS icon catalog, so
-    /// `SystemIcon` is supported — names that have no catalog entry panic
-    /// rather than silently substituting a bundled font.
-    fn render(self, _env: &Environment, _renderer: &mut WinUiRenderer) -> UIElement {
-        let icon = self.into_inner();
-        let symbol = segoe_symbol_for(icon.name.as_str()).unwrap_or_else(|| {
-            panic!(
-                "SystemIcon `{}` has no Segoe Fluent Icons equivalent; \
-                 use a packaged icon crate (waterui-icons-lucide, …)",
-                icon.name.as_str()
-            )
-        });
-        let element = SymbolIcon::new().expect("SymbolIcon::new");
-        element.SetSymbol(symbol).expect("SymbolIcon::SetSymbol");
-        element.cast().expect("SymbolIcon is a UIElement")
-    }
-}
-
-/// SF Symbol name → `WinUI` `Symbol` glyph, for the names `WaterUI`'s
-/// `system_icon::*` constructors produce.
-#[allow(clippy::match_same_arms)] // a lookup table: distinct SF names share glyphs
-pub(crate) fn segoe_symbol_for(name: &str) -> Option<Symbol> {
-    Some(match name {
-        "house" | "house.fill" => Symbol::Home,
-        "gear" | "gearshape" | "gearshape.fill" => Symbol::Setting,
-        "magnifyingglass" => Symbol::Find,
-        "plus" => Symbol::Add,
-        "minus" => Symbol::Remove,
-        "xmark" => Symbol::Cancel,
-        "checkmark" => Symbol::Accept,
-        "chevron.left" => Symbol::Back,
-        "chevron.right" => Symbol::Forward,
-        "chevron.up" => Symbol::Up,
-        "chevron.down" => Symbol::Download,
-        "pencil" => Symbol::Edit,
-        "trash" | "trash.fill" => Symbol::Delete,
-        "square.and.arrow.up" => Symbol::Share,
-        "heart" | "heart.fill" => Symbol::Favorite,
-        "bell" | "bell.fill" => Symbol::Important,
-        "person" | "person.fill" => Symbol::Contact,
-        "envelope" | "envelope.fill" => Symbol::Mail,
-        "calendar" => Symbol::Calendar,
-        "clock" => Symbol::Clock,
-        "camera" | "camera.fill" => Symbol::Camera,
-        "photo" => Symbol::Pictures,
-        "folder" | "folder.fill" => Symbol::Folder,
-        "doc" | "doc.fill" => Symbol::Document,
-        "arrow.clockwise" => Symbol::Refresh,
-        "play" | "play.fill" => Symbol::Play,
-        "pause" | "pause.fill" => Symbol::Pause,
-        "stop" | "stop.fill" => Symbol::Stop,
-        "speaker" | "speaker.fill" => Symbol::Volume,
-        "speaker.slash" => Symbol::Mute,
-        "wifi" => Symbol::FourBars,
-        "lock" | "lock.fill" => Symbol::Permissions,
-        "eye" | "eye.fill" => Symbol::View,
-        "info.circle" | "questionmark.circle" => Symbol::Help,
-        "exclamationmark.triangle" => Symbol::Important,
-        "flag" | "flag.fill" => Symbol::Flag,
-        "bookmark" | "bookmark.fill" => Symbol::Bookmarks,
-        "tag" | "tag.fill" => Symbol::Tag,
-        "mappin" | "mappin.and.ellipse" => Symbol::MapPin,
-        "globe" => Symbol::Globe,
-        "star" => Symbol::OutlineStar,
-        "star.fill" => Symbol::SolidStar,
-        _ => return None,
-    })
-}
-
-#[cfg(feature = "gpu")]
-impl WinUiComponent for Native<GpuContentView> {
-    /// Hosts the content on a `SwapChainPanel`.
-    ///
-    /// The full wgpu/swapchain interop is provided by `crate::gpu`; this
-    /// handler creates the panel and starts the render loop.
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        crate::gpu::render_gpu_content(renderer, self.into_inner(), env)
-    }
 }
 
 #[cfg(test)]

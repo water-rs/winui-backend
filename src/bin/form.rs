@@ -20,15 +20,15 @@ fn run() {
 
 #[cfg(target_os = "windows")]
 mod example {
-    use waterui::app::App;
+    use waterui::app::{App, Windows};
     use waterui::prelude::slider::slider;
     use waterui::prelude::stepper::stepper;
     use waterui::prelude::*;
     use waterui::reactive::binding;
     use waterui::text::font::{FontWeight, ResolvedFont};
-    use waterui::window::{Window, WindowState};
+    use waterui::window::Window;
     #[cfg(feature = "gpu")]
-    use waterui_graphics::filter_view::FilterViewExt;
+    use waterui_graphics::FilterViewExt;
 
     #[form]
     struct RegistrationForm {
@@ -146,7 +146,7 @@ mod example {
         )
     }
 
-    pub fn app(mut env: Environment) -> App {
+    pub fn app(mut env: Environment) -> App<impl Windows> {
         let settings = AppSettings::binding();
         let registration = RegistrationForm::binding();
         let custom_name = binding("");
@@ -169,23 +169,16 @@ mod example {
 
         env.install(theme);
 
-        App::new_with_windows(
-            [Window::new(
-                "WaterUI Form Example",
-                binding(WindowState::Normal),
-                move || {
-                    scene(
-                        settings.clone(),
-                        registration.clone(),
-                        custom_name.clone(),
-                        custom_enabled.clone(),
-                        custom_count.clone(),
-                        custom_slider.clone(),
-                    )
-                },
-            )],
-            env,
-        )
+        App::new(env).window(Window::new("WaterUI Form Example", move || {
+            scene(
+                settings.clone(),
+                registration.clone(),
+                custom_name.clone(),
+                custom_enabled.clone(),
+                custom_count.clone(),
+                custom_slider.clone(),
+            )
+        }))
     }
 }
 

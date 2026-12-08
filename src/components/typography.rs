@@ -1,8 +1,10 @@
 //! Text rendering: `StyledStr` chunks become `TextBlock` inline runs.
 
+use std::num::NonZeroUsize;
+
 use nami::Signal;
 use waterui_core::layout::HorizontalAlignment;
-use waterui_core::{Environment, Native};
+use waterui_core::{Environment, NativeView as _};
 use waterui_text::TextConfig;
 use waterui_text::font::{FontWeight as WaterUiFontWeight, ResolvedFont};
 use waterui_text::styled::{Style, StyledStr};
@@ -11,76 +13,103 @@ use windows_core::Interface;
 use crate::bindings::FontWeight as WinUiFontWeight;
 #[allow(clippy::wildcard_imports)] // the generated namespace
 use crate::bindings::*;
-use crate::component::WinUiComponent;
+use crate::component::WinUiNode;
 use crate::executor::enqueue_on_ui_thread;
 use crate::renderer::WinUiRenderer;
 use crate::util::{framework, solid_brush, store_watcher_guards};
 
-impl WinUiComponent for Native<TextConfig> {
-    /// Renders `TextConfig` as a `TextBlock` with per-run styling.
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let config = self.into_inner();
-        let block = TextBlock::new().expect("TextBlock::new");
+/// Renders `TextConfig` as a `TextBlock` with per-run styling.
+pub(crate) fn render_text(
+    config: TextConfig,
+    env: &Environment,
+    renderer: &WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = config.stretch_axis();
+    let (content, paragraph_alignment, line_limit, _selectable) = config.into_parts();
+    let block = TextBlock::new().expect("TextBlock::new");
+    block
+        .SetTextWrapping(TextWrapping::WrapWholeWords)
+        .expect("TextBlock::SetTextWrapping");
+
+    apply_line_limit(&block, line_limit.snapshot());
+
+    let ui = renderer.ui_thread().clone();
+
+    // Content updates rebuild the inline runs.
+    let weak = block.downgrade().expect("TextBlock supports weak refs");
+    let env_for_watch = env.clone();
+    let alignment_signal = paragraph_alignment.clone();
+    let content_guard = content.watch(move |ctx| {
+        let content = ctx.into_value();
+        let weak = weak.clone();
+        let ui = ui.clone();
+        let env = env_for_watch.clone();
+        let alignment = alignment_signal.snapshot();
+        ui.enqueue(move || {
+            if let Some(block) = weak.upgrade() {
+                apply_styled_content(&block, &content, alignment, &env);
+            }
+        });
+    });
+
+    apply_styled_content(
+        &block,
+        &content.snapshot(),
+        paragraph_alignment.snapshot(),
+        env,
+    );
+
+    // Alignment updates retarget `TextAlignment`.
+    let queue = renderer.executor().queue().clone();
+    let weak = block.downgrade().expect("TextBlock supports weak refs");
+    let alignment_guard = paragraph_alignment.watch(move |ctx| {
+        let alignment = ctx.into_value();
+        let weak = weak.clone();
+        let queue = queue.clone();
+        enqueue_on_ui_thread(&queue, move || {
+            if let Some(block) = weak.upgrade() {
+                block
+                    .SetTextAlignment(text_alignment(alignment))
+                    .expect("TextBlock::SetTextAlignment");
+            }
+        });
+    });
+
+    // Line-limit updates retarget `MaxLines` / `TextTrimming`.
+    let queue = renderer.executor().queue().clone();
+    let weak = block.downgrade().expect("TextBlock supports weak refs");
+    let line_limit_guard = line_limit.watch(move |ctx| {
+        let limit = ctx.into_value();
+        let weak = weak.clone();
+        let queue = queue.clone();
+        enqueue_on_ui_thread(&queue, move || {
+            if let Some(block) = weak.upgrade() {
+                apply_line_limit(&block, limit);
+            }
+        });
+    });
+
+    let element: UIElement = block.cast().expect("TextBlock is a UIElement");
+    store_watcher_guards(
+        &framework(&element),
+        [content_guard, alignment_guard, line_limit_guard],
+    );
+    WinUiNode::new(element, stretch_axis)
+}
+
+fn apply_line_limit(block: &TextBlock, limit: Option<NonZeroUsize>) {
+    if let Some(limit) = limit {
         block
-            .SetTextWrapping(TextWrapping::WrapWholeWords)
-            .expect("TextBlock::SetTextWrapping");
-
-        if let Some(limit) = config.line_limit {
-            block
-                .SetMaxLines(i32::try_from(limit.get()).unwrap_or(i32::MAX))
-                .expect("TextBlock::SetMaxLines");
-            block
-                .SetTextTrimming(TextTrimming::CharacterEllipsis)
-                .expect("TextBlock::SetTextTrimming");
-        }
-
-        let ui = renderer.ui_thread().clone();
-
-        // Content updates rebuild the inline runs.
-        let weak = block.downgrade().expect("TextBlock supports weak refs");
-        let env_for_watch = env.clone();
-        let alignment_signal = config.paragraph_alignment.clone();
-        let content_guard = config.content.watch(move |ctx| {
-            let content = ctx.into_value();
-            let weak = weak.clone();
-            let ui = ui.clone();
-            let env = env_for_watch.clone();
-            let alignment = alignment_signal.snapshot();
-            ui.enqueue(move || {
-                if let Some(block) = weak.upgrade() {
-                    apply_styled_content(&block, &content, alignment, &env);
-                }
-            });
-        });
-
-        apply_styled_content(
-            &block,
-            &config.content.snapshot(),
-            config.paragraph_alignment.snapshot(),
-            env,
-        );
-
-        // Alignment updates retarget `TextAlignment`.
-        let queue = renderer.executor().queue().clone();
-        let weak = block.downgrade().expect("TextBlock supports weak refs");
-        let alignment_guard = config.paragraph_alignment.watch(move |ctx| {
-            let alignment = ctx.into_value();
-            let weak = weak.clone();
-            let queue = queue.clone();
-            enqueue_on_ui_thread(&queue, move || {
-                if let Some(block) = weak.upgrade() {
-                    block
-                        .SetTextAlignment(text_alignment(alignment))
-                        .expect("TextBlock::SetTextAlignment");
-                }
-            });
-        });
-
-        store_watcher_guards(
-            &framework(&block.cast().expect("TextBlock is a UIElement")),
-            [content_guard, alignment_guard],
-        );
-        block.cast().expect("TextBlock is a UIElement")
+            .SetMaxLines(i32::try_from(limit.get()).unwrap_or(i32::MAX))
+            .expect("TextBlock::SetMaxLines");
+        block
+            .SetTextTrimming(TextTrimming::CharacterEllipsis)
+            .expect("TextBlock::SetTextTrimming");
+    } else {
+        block.SetMaxLines(0).expect("TextBlock::SetMaxLines");
+        block
+            .SetTextTrimming(TextTrimming::None)
+            .expect("TextBlock::SetTextTrimming");
     }
 }
 
