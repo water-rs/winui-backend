@@ -4777,7 +4777,7 @@ source = "git+https://github.com/water-rs/waterui?branch=main#40fb0b8fd14a2fa0e2
 
 [[package]]
 name = "waterui-winui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "accesskit 0.25.2",
  "async-channel",
@@ -4828,7 +4828,7 @@ dependencies = [
 
 [[package]]
 name = "waterui-winui-gallery"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "waterui-catalog",
  "waterui-winui",
@@ -5633,7 +5633,7 @@ dependencies = [
 
 [[package]]
 name = "winui-bindgen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sha2",
  "ureq",
