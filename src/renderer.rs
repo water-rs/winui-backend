@@ -496,11 +496,11 @@ impl NativeBackend for WinUiRenderer {
     #[cfg(waterui_feature = "calendar")]
     fn calendar<C: ChildView<Self>>(
         &mut self,
-        _native: waterui_form::calendar::CalendarConfig<C>,
+        native: waterui_form::calendar::CalendarConfig<C>,
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        self.unprovided_leaf("waterui_form::calendar::CalendarConfig", env)
+        components::pickers::render_calendar(&native, env, self)
     }
 
     #[cfg(waterui_feature = "menu")]
@@ -524,20 +524,20 @@ impl NativeBackend for WinUiRenderer {
 
     fn pager<C: ChildView<Self>>(
         &mut self,
-        _native: PagerConfig<C>,
+        native: PagerConfig<C>,
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        self.unprovided_leaf("waterui_layout::pager::PagerConfig", env)
+        components::layout::render_pager(native, env, self)
     }
 
     fn resizable_split<C: ChildView<Self>>(
         &mut self,
-        _native: ResizableSplitConfig<C>,
+        native: ResizableSplitConfig<C>,
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        self.unprovided_leaf("waterui_layout::resizable_split::ResizableSplitConfig", env)
+        components::layout::render_resizable_split(native, env, self)
     }
 
     fn fixed_container<C: ChildView<Self>>(
