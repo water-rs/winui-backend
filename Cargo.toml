@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = [".", "tools/bindgen", "vendor/gpu-allocator"]
+members = [".", "gallery", "tools/bindgen", "vendor/gpu-allocator"]
 
 [workspace.package]
 version = "0.1.0"
@@ -36,6 +36,16 @@ gpu = [
     "waterui-graphics/gpu",
     "dep:windows",
 ]
+preview = [
+    "gpu",
+    "self-contained",
+    "waterui-backend-core/offscreen-session",
+    "dep:accesskit",
+    "dep:thiserror",
+    "dep:waterui-preview-host",
+    "dep:waterui-preview-protocol",
+    "dep:waterui-resources",
+]
 self-contained = ["dep:windows-reactor-setup"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -55,7 +65,12 @@ windows = { version = "0.62", optional = true, default-features = false, feature
     "Win32_Security",
 ] }
 async-channel = "2"
+accesskit = { version = "0.25", optional = true, default-features = false }
 ctrlc = "3.5"
+thiserror = { version = "2", optional = true }
+waterui-preview-host = { version = "0.5.1", optional = true }
+waterui-preview-protocol = { version = "0.5.1", optional = true }
+waterui-resources = { version = "0.5.1", optional = true }
 waterui = { version = "0.5.2", default-features = false, features = [
     "form",
     "slider",
@@ -128,12 +143,19 @@ gpu-allocator = { path = "vendor/gpu-allocator" }
 shaderloom = { git = "https://github.com/water-rs/shaderloom", branch = "main" }
 wgpu-external-frame = { git = "https://github.com/water-rs/wgpu-external-frame", branch = "main" }
 suiteki = { git = "https://github.com/water-rs/suiteki", branch = "main" }
+waterui-svg = { git = "https://github.com/water-rs/svg", branch = "main" }
+waterkit-build = { git = "https://github.com/water-rs/waterkit", branch = "main" }
+waterkit-clipboard = { git = "https://github.com/water-rs/waterkit", branch = "main" }
+waterkit-core = { git = "https://github.com/water-rs/waterkit", branch = "main" }
 
 # Framework crates track `water-rs/waterui` `main`; `Cargo.lock` records the
 # exact commit. Drop these entries once a release carries the migration.
 waterui = { git = "https://github.com/water-rs/waterui", branch = "main" }
 waterui-accessibility = { git = "https://github.com/water-rs/waterui", branch = "main" }
 waterui-animation = { git = "https://github.com/water-rs/waterui", branch = "main" }
+waterui-assets = { git = "https://github.com/water-rs/waterui", branch = "main" }
+waterui-assets-core = { git = "https://github.com/water-rs/waterui", branch = "main" }
+waterui-assets-macros = { git = "https://github.com/water-rs/waterui", branch = "main" }
 waterui-backend-core = { git = "https://github.com/water-rs/waterui", branch = "main" }
 waterui-capture = { git = "https://github.com/water-rs/waterui", branch = "main" }
 waterui-color = { git = "https://github.com/water-rs/waterui", branch = "main" }
@@ -152,6 +174,8 @@ waterui-locale = { git = "https://github.com/water-rs/waterui", branch = "main" 
 waterui-macros = { git = "https://github.com/water-rs/waterui", branch = "main" }
 waterui-meta = { git = "https://github.com/water-rs/waterui", branch = "main" }
 waterui-navigation = { git = "https://github.com/water-rs/waterui", branch = "main" }
+waterui-preview-host = { git = "https://github.com/water-rs/waterui", branch = "main" }
+waterui-preview-protocol = { git = "https://github.com/water-rs/waterui", branch = "main" }
 waterui-resources = { git = "https://github.com/water-rs/waterui", branch = "main" }
 waterui-shape = { git = "https://github.com/water-rs/waterui", branch = "main" }
 waterui-signal = { git = "https://github.com/water-rs/waterui", branch = "main" }

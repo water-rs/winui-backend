@@ -7,7 +7,7 @@ use std::rc::Rc;
 use nami::Signal;
 use waterui_backend_core::ChildView;
 use waterui_controls::badge::BadgeValue;
-use waterui_controls::list::ListConfig;
+use waterui_controls::list::{ListConfig, ListRowConfig, RowLayout};
 use waterui_controls::slot::IconSlot;
 use waterui_core::id::Id;
 use waterui_core::{Environment, NativeView as _};
@@ -60,6 +60,92 @@ fn index_vector(count: usize) -> windows_core::IInspectable {
     windows_collections::IVector::<windows_core::IInspectable>::from(items)
         .cast::<windows_core::IInspectable>()
         .expect("IVector is an IInspectable")
+}
+
+/// Renders a key/value [`ListRowConfig`] as a two-column inline or two-row
+/// detail `Grid` using the active theme's secondary foreground for default values.
+pub(crate) fn render_list_row<C: ChildView<WinUiRenderer>>(
+    config: ListRowConfig<C>,
+    env: &Environment,
+    renderer: &mut WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = config.stretch_axis();
+    let (label, value, layout, value_color) = config.into_parts();
+    let label_element = label.build().realize(renderer, env, ()).into_element();
+
+    let mut value_env = env.clone();
+    if let Some(color) = value_color {
+        waterui::theme::install_color_signal::<waterui::theme::color::Foreground>(
+            &mut value_env,
+            color.resolve(env),
+        );
+    } else if let Some(muted) =
+        waterui::theme::installed_color_signal::<waterui::theme::color::MutedForeground>(env)
+    {
+        waterui::theme::install_color_signal::<waterui::theme::color::Foreground>(
+            &mut value_env,
+            muted,
+        );
+    }
+    let value_element = renderer.render(value, &value_env);
+
+    let grid = Grid::new().expect("Grid::new");
+    if layout == RowLayout::Detail {
+        grid.SetRowSpacing(2.0).expect("Grid::SetRowSpacing");
+        let rows = crate::util::vector::<_, RowDefinition>(
+            &grid.RowDefinitions().expect("Grid::RowDefinitions"),
+        );
+        for _ in 0..2 {
+            let row = RowDefinition::new().expect("RowDefinition::new");
+            row.SetHeight(GridLength {
+                value: 1.0,
+                grid_unit_type: GridUnitType::Auto,
+            })
+            .expect("RowDefinition::SetHeight");
+            rows.Append(&row).expect("RowDefinitions::Append");
+        }
+        Grid::SetRow(&framework(&label_element), 0).expect("Grid::SetRow");
+        Grid::SetRow(&framework(&value_element), 1).expect("Grid::SetRow");
+    } else {
+        grid.SetColumnSpacing(12.0).expect("Grid::SetColumnSpacing");
+        let columns = crate::util::vector::<_, ColumnDefinition>(
+            &grid.ColumnDefinitions().expect("Grid::ColumnDefinitions"),
+        );
+        for unit in [GridUnitType::Star, GridUnitType::Auto] {
+            let column = ColumnDefinition::new().expect("ColumnDefinition::new");
+            column
+                .SetWidth(GridLength {
+                    value: 1.0,
+                    grid_unit_type: unit,
+                })
+                .expect("ColumnDefinition::SetWidth");
+            columns.Append(&column).expect("ColumnDefinitions::Append");
+        }
+        let label_fe = framework(&label_element);
+        label_fe
+            .SetVerticalAlignment(VerticalAlignment::Center)
+            .expect("SetVerticalAlignment");
+        Grid::SetColumn(&label_fe, 0).expect("Grid::SetColumn");
+
+        let value_fe = framework(&value_element);
+        value_fe
+            .SetVerticalAlignment(VerticalAlignment::Center)
+            .expect("SetVerticalAlignment");
+        value_fe
+            .SetHorizontalAlignment(HorizontalAlignment::Right)
+            .expect("SetHorizontalAlignment");
+        Grid::SetColumn(&value_fe, 1).expect("Grid::SetColumn");
+    }
+
+    let items = crate::util::children(&grid);
+    items
+        .Append(&label_element)
+        .expect("Grid::Children::Append");
+    items
+        .Append(&value_element)
+        .expect("Grid::Children::Append");
+
+    WinUiNode::new(grid.cast().expect("Grid is a UIElement"), stretch_axis)
 }
 
 /// Renders a virtualizing `ItemsRepeater` inside a `ScrollViewer`; rows are

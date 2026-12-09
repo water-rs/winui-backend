@@ -83,6 +83,55 @@ pub(crate) fn render_button<C: ChildView<WinUiRenderer>>(
     )
 }
 
+/// Renders `Link` as a native `HyperlinkButton` bound to its reactive destination URI.
+#[cfg(waterui_feature = "link")]
+pub(crate) fn render_link<C: ChildView<WinUiRenderer>>(
+    config: waterui_controls::link::LinkConfig<C>,
+    env: &Environment,
+    renderer: &mut WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = config.stretch_axis();
+    let (label, url) = config.into_parts();
+    let label_element = label.build().realize(renderer, env, ()).into_element();
+
+    let button = HyperlinkButton::new().expect("HyperlinkButton::new");
+    button
+        .cast::<ContentControl>()
+        .expect("HyperlinkButton is a ContentControl")
+        .SetContent(&label_element)
+        .expect("HyperlinkButton::SetContent");
+
+    let queue = renderer.executor().queue().clone();
+    let weak = button.downgrade().expect("HyperlinkButton::downgrade");
+    let (initial_url, guard) = crate::util::subscribe_then_get(&url, move |ctx| {
+        let next_url = ctx.into_value();
+        let weak = weak.clone();
+        let queue = queue.clone();
+        enqueue_on_ui_thread(&queue, move || {
+            if let Some(button) = weak.upgrade() {
+                apply_hyperlink_uri(&button, &next_url);
+            }
+        });
+    });
+    apply_hyperlink_uri(&button, &initial_url);
+
+    let element: FrameworkElement = button
+        .cast()
+        .expect("HyperlinkButton is a FrameworkElement");
+    store_watcher_guard(&element, guard);
+    WinUiNode::new(
+        element.cast().expect("FrameworkElement is a UIElement"),
+        stretch_axis,
+    )
+}
+
+#[cfg(waterui_feature = "link")]
+fn apply_hyperlink_uri(button: &HyperlinkButton, url: &waterui_url::Url) {
+    if let Ok(uri) = Uri::CreateUri(url.as_str()) {
+        let _ = button.SetNavigateUri(&uri);
+    }
+}
+
 /// Renders a `ToggleSwitch` (switch style) or `CheckBox`, two-way bound.
 pub(crate) fn render_toggle<C: ChildView<WinUiRenderer>>(
     config: ToggleConfig<C>,

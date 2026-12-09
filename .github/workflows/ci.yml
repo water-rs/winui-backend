@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -59,8 +60,10 @@ jobs:
       # gets a scoped leg for what a Windows host can build — its library,
       # its tests and the D3D12 example that exercises the vendored patch.
       - run: cargo check --locked --workspace --all-targets --exclude gpu-allocator
+      - run: cargo check --locked -p waterui-winui --features preview
       - run: cargo check --locked -p gpu-allocator --lib --tests --example d3d12-buffer-winrs
       - run: cargo clippy --locked --workspace --all-targets --exclude gpu-allocator -- -D warnings
+      - run: cargo clippy --locked -p waterui-winui --features preview -- -D warnings
       - run: cargo clippy --locked -p gpu-allocator --lib --tests --example d3d12-buffer-winrs -- -D warnings
       - uses: taiki-e/install-action@nextest
       - run: cargo nextest run --locked --workspace --exclude gpu-allocator --no-tests warn
@@ -136,12 +139,22 @@ jobs:
           path: form-*.png
           if-no-files-found: error
 
+  gallery:
+    name: Visual Gallery
+    needs: bump
+    uses: water-rs/.github/.github/workflows/visual-gallery.yml@main
+    with:
+      backend: winui
+      platform: windows
+      path: gallery
+      artifact-name: winui-catalog-gallery
+
   result:
     # The single check the `main` ruleset requires: it passes when every
     # job passed or was skipped (release-plz bump pull requests skip all).
     name: CI result
     if: always()
-    needs: [bump, check, msrv, smoke]
+    needs: [bump, check, msrv, smoke, gallery]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results

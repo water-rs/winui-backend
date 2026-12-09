@@ -72,6 +72,8 @@ pub(crate) mod executor;
 pub(crate) mod gpu;
 pub(crate) mod key_input;
 pub(crate) mod layout;
+#[cfg(feature = "preview")]
+pub mod preview;
 pub(crate) mod renderer;
 pub(crate) mod session_end;
 pub(crate) mod theme;

@@ -5,7 +5,7 @@
 //! unpackaged process must resolve and add it dynamically before touching any
 //! `Microsoft.UI` type.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows_core::{HRESULT, PCWSTR, PWSTR, w};
 
@@ -15,6 +15,7 @@ use crate::bindings::*;
 const FRAMEWORK_FAMILY: PCWSTR = w!("Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe");
 const PACKAGE_DEPENDENCY_LIFETIME_KIND_PROCESS: i32 = 0;
 const SELF_CONTAINED_MARKER: &str = "waterui-winui-self-contained";
+const SELF_CONTAINED_MANIFEST_FILE: &str = "waterui-winui-self-contained.manifest";
 
 windows_core::link!("kernel32.dll" "system" fn FindResourceW(module: *mut core::ffi::c_void, name: *const u16, resource_type: *const u16) -> *mut core::ffi::c_void);
 windows_core::link!("kernel32.dll" "system" fn GetModuleHandleW(name: *const u16) -> *mut core::ffi::c_void);
@@ -83,6 +84,16 @@ fn ensure_runtime() -> windows_core::Result<()> {
             ));
         }
         return ensure_activation_context(module);
+    }
+    if let Some((exe_dir, manifest_path)) = self_contained_staged_manifest() {
+        if !self_contained_runtime_present() {
+            return Err(windows_core::Error::new(
+                // HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND)
+                HRESULT(0x8007_007Eu32.cast_signed()),
+                "self-contained Windows App Runtime files are missing",
+            ));
+        }
+        return ensure_file_activation_context(&exe_dir, &manifest_path);
     }
     bootstrap_framework_dependency()
 }
@@ -210,6 +221,51 @@ fn self_contained_runtime_present() -> bool {
         .ok()
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .is_some_and(|dir| dir.join("Microsoft.WindowsAppRuntime.dll").is_file())
+}
+
+/// Locates the staged self-contained manifest beside the executable when the
+/// binary did not embed its own activation manifest (for example, a generated
+/// preview runner built without a crate-local `build.rs`).
+fn self_contained_staged_manifest() -> Option<(PathBuf, PathBuf)> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))?;
+    let manifest_path = exe_dir.join(SELF_CONTAINED_MANIFEST_FILE);
+    manifest_path.is_file().then_some((exe_dir, manifest_path))
+}
+
+/// Activates a staged self-contained activation manifest file on the calling
+/// thread so registration-free `activatableClass` entries resolve `Microsoft.UI`
+/// types from the runtime DLLs in `exe_dir`. The context is intentionally leaked
+/// for the process lifetime.
+fn ensure_file_activation_context(
+    exe_dir: &Path,
+    manifest_path: &Path,
+) -> windows_core::Result<()> {
+    let source = windows_core::HSTRING::from(manifest_path.to_string_lossy().into_owned());
+    let assembly_dir = windows_core::HSTRING::from(exe_dir.to_string_lossy().into_owned());
+    let actctx = ACTCTXW {
+        cb_size: u32::try_from(size_of::<ACTCTXW>()).expect("ACTCTXW fits in u32"),
+        dw_flags: ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID,
+        lp_source: PCWSTR::from_raw(source.as_ptr()),
+        w_processor_architecture: 0,
+        w_lang_id: 0,
+        lp_assembly_directory: PCWSTR::from_raw(assembly_dir.as_ptr()),
+        lp_resource_name: PCWSTR::null(),
+        lp_application_name: PCWSTR::null(),
+        h_module: std::ptr::null_mut(),
+    };
+    unsafe {
+        let context = CreateActCtxW(&raw const actctx);
+        if context.is_null() || context == usize::MAX as *mut core::ffi::c_void {
+            return Err(windows_core::Error::from_thread());
+        }
+        let mut cookie = 0usize;
+        if ActivateActCtx(context, &raw mut cookie) == 0 {
+            return Err(windows_core::Error::from_thread());
+        }
+    }
+    Ok(())
 }
 
 /// Returns the module whose embedded manifest carries the self-contained

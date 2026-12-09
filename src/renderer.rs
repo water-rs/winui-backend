@@ -361,11 +361,11 @@ impl NativeBackend for WinUiRenderer {
     #[cfg(waterui_feature = "link")]
     fn link<C: ChildView<Self>>(
         &mut self,
-        _native: waterui_controls::link::LinkConfig<C>,
+        native: waterui_controls::link::LinkConfig<C>,
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        self.unprovided_leaf("waterui_controls::link::LinkConfig", env)
+        components::controls::render_link(native, env, self)
     }
 
     fn badge<C: ChildView<Self>>(
@@ -598,11 +598,11 @@ impl NativeBackend for WinUiRenderer {
     #[cfg(waterui_feature = "list")]
     fn list_row<C: ChildView<Self>>(
         &mut self,
-        _native: waterui_controls::list::ListRowConfig<C>,
+        native: waterui_controls::list::ListRowConfig<C>,
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        self.unprovided_leaf("waterui_controls::list::ListRowConfig", env)
+        components::collections::render_list_row(native, env, self)
     }
 
     #[cfg(waterui_feature = "table")]

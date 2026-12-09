@@ -1,0 +1,21 @@
+[package]
+name = "waterui-winui-gallery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+waterui-catalog = { git = "https://github.com/water-rs/waterui", branch = "main", default-features = false, features = [
+    "primitives",
+    "effects",
+    "presentation",
+    "controls",
+    "structure",
+] }
+waterui-winui = { path = ".." }
