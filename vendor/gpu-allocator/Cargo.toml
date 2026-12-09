@@ -173,7 +173,7 @@ features = [
 optional = true
 
 [target."cfg(windows)".dev-dependencies.windows]
-version = ">=0.58, <=0.62"
+version = "=0.62.2"
 features = [
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D12",

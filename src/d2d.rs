@@ -154,7 +154,16 @@ fn record_commands(sink: &ID2D1GeometrySink, commands: &[PathCommand]) {
                 ry,
                 start,
                 sweep,
-            } => record_arc(sink, &mut figure_open, cx, cy, rx, ry, start, sweep),
+            } => record_arc(
+                sink,
+                &mut figure_open,
+                cx,
+                cy,
+                rx,
+                ry,
+                start.to_radians(),
+                sweep.to_radians(),
+            ),
             PathCommand::Close => {
                 if figure_open {
                     unsafe { sink.EndFigure(D2D1_FIGURE_END_CLOSED) };

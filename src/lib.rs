@@ -1,9 +1,10 @@
 //! Native `WinUI` 3 backend for `WaterUI`.
 //!
 //! This crate projects `WaterUI` views onto Windows App SDK (`WinUI` 3) controls.
-//! It does not use a virtual tree or a reconciler: a [`ViewDispatcher`] maps
-//! each view to a concrete `Microsoft.UI.Xaml` element once, and `nami`
-//! watchers drive per-property updates directly on the live element.
+//! It does not use a virtual tree or a reconciler: [`WinUiRenderer`] implements
+//! [`NativeBackend`](waterui_backend_core::NativeBackend) to map each view to a
+//! concrete `Microsoft.UI.Xaml` element once, and `nami` watchers drive
+//! per-property updates directly on the live element.
 //!
 //! The crate only compiles its API surface on Windows; on other targets it is
 //! empty so downstream crates can depend on it unconditionally.
@@ -80,5 +81,5 @@ pub(crate) mod window;
 mod app;
 
 pub use app::run_app;
-pub use component::WinUiComponent;
+pub use component::WinUiNode;
 pub use renderer::WinUiRenderer;

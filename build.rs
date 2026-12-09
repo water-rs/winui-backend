@@ -16,6 +16,8 @@ use std::path::PathBuf;
 mod bindgen;
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(waterui_feature, values(any()))");
+
     #[cfg(feature = "self-contained")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         windows_reactor_setup::as_self_contained();
@@ -27,7 +29,7 @@ fn main() {
         "build/extras.rdl",
         "build.rs",
     ] {
-        println!("cargo:rerun-if-changed={input}");
+        println!("cargo::rerun-if-changed={input}");
     }
 
     let manifest =
@@ -40,6 +42,14 @@ fn main() {
         // stripped on every other target; an empty file keeps it cheap.
         std::fs::write(&output, "// not a Windows target\n").expect("write stub bindings.rs");
         return;
+    }
+
+    // Forward `waterui-core`'s enabled feature markers as `waterui_feature`
+    // cfgs so `impl NativeBackend for WinUiRenderer` matches the trait
+    // definition generated in `waterui-backend-core`.
+    let features = std::env::var("DEP_WATERUI_FEATURES").unwrap_or_default();
+    for feature in features.split(',').filter(|feature| !feature.is_empty()) {
+        println!("cargo::rustc-cfg=waterui_feature=\"{feature}\"");
     }
 
     // The pinned package content is immutable, so a hash-verified copy in

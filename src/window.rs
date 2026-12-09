@@ -3,13 +3,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use nami::{Signal, SignalExt as _, signal::IntoComputed as _};
+use nami::{Signal, SignalExt as _};
 use waterui::window::{
     ResolvedWindowBackground, UserAttention, Window as WaterUiWindow, WindowBackground, WindowIcon,
-    WindowLevel, WindowState, WindowStyle, resolve_background,
+    WindowLevel, WindowParts, WindowState, WindowStyle, WindowToolbar, resolve_background,
 };
 use waterui_controls::menu::ResolvedMenuItem;
-use waterui_core::Environment;
+use waterui_controls::slot::NoopSlot;
+use waterui_core::handler::ViewBuilder;
+use waterui_core::{Environment, View};
 use waterui_graphics::color::WorkingColor;
 use waterui_layout::Size;
 use windows_core::Interface;
@@ -23,6 +25,49 @@ use crate::util::{
     framework, solid_brush, store_event_revoker, store_watcher_guards, subscribe_then_get,
 };
 
+/// A window's root content builder, erased behind a single static-dispatch entry
+/// point so every view below the window resolves through [`WinUiRenderer`].
+pub(crate) trait WinUiWindowContent {
+    fn render(&self, renderer: &mut WinUiRenderer, env: &Environment) -> UIElement;
+}
+
+impl<C: ViewBuilder> WinUiWindowContent for C {
+    fn render(&self, renderer: &mut WinUiRenderer, env: &Environment) -> UIElement {
+        renderer.render(self.build(), env)
+    }
+}
+
+/// A window's optional toolbar view, erased behind a single static-dispatch
+/// entry point.
+pub(crate) trait WinUiToolbarContent {
+    fn render(self: Box<Self>, renderer: &mut WinUiRenderer, env: &Environment) -> UIElement;
+}
+
+impl<V: View> WinUiToolbarContent for V {
+    fn render(self: Box<Self>, renderer: &mut WinUiRenderer, env: &Environment) -> UIElement {
+        renderer.render(*self, env)
+    }
+}
+
+/// A window description as the `WinUI` runner holds it.
+pub(crate) type RootWindow =
+    WindowParts<Box<dyn WinUiWindowContent>, Option<Box<dyn WinUiToolbarContent>>>;
+
+/// Converts a typed `WaterUI` [`WaterUiWindow`] into a [`RootWindow`].
+pub(crate) fn root_window<C: ViewBuilder, T: WindowToolbar>(
+    window: WaterUiWindow<C, T>,
+    env: &Environment,
+) -> RootWindow {
+    window.into_parts(env).map(
+        |content| Box::new(content) as Box<dyn WinUiWindowContent>,
+        |toolbar| {
+            toolbar
+                .into_view()
+                .map(|view| Box::new(view) as Box<dyn WinUiToolbarContent>)
+        },
+    )
+}
+
 /// The window a menu is mounted in, as the environment of everything that
 /// window renders carries it: closing is a write of [`WindowState::Closed`],
 /// the same path a programmatic close takes.
@@ -34,10 +79,10 @@ pub(crate) struct OwnerWindow {
 
 impl OwnerWindow {
     /// The window `desc` declares.
-    fn of(desc: &WaterUiWindow) -> Self {
+    fn of<C, T>(desc: &WindowParts<C, T>) -> Self {
         Self {
-            state: desc.state.clone(),
-            closable: desc.closable,
+            state: desc.state().clone(),
+            closable: desc.is_closable(),
         }
     }
 
@@ -74,7 +119,7 @@ fn painted_background(
                 unreachable!("every material was mapped to an opaque background above")
             }
         })
-        .into_computed()
+        .computed()
 }
 
 /// Opens one `WinUI` `Window` for a `WaterUI` window description and keeps its
@@ -83,13 +128,14 @@ fn painted_background(
 /// The window owns every watcher and event subscription through the root
 /// element's attachment bag; the bag dies when the window's `Closed` handler
 /// drops the window.
-pub fn open_window(
-    desc: WaterUiWindow,
+pub(crate) fn open_window(
+    desc: RootWindow,
     env: &Environment,
     renderer: &mut WinUiRenderer,
     session_end: &SessionEnd,
-    menu_bar: &nami::Computed<Vec<ResolvedMenuItem>>,
+    menu_bar: &nami::Computed<Vec<ResolvedMenuItem<NoopSlot>>>,
 ) -> windows_core::Result<()> {
+    let (toolbar, desc) = desc.take_toolbar();
     let window = Window::new()?;
     let ui = renderer.ui_thread().clone();
 
@@ -98,15 +144,15 @@ pub fn open_window(
     let env = &env.extending(OwnerWindow::of(&desc));
 
     // Content.
-    let view = renderer.render_any(desc.content.build(), env);
+    let view = desc.content().render(renderer, env);
     let content = window_root(&view, menu_bar, env, &ui)?;
     window.SetContent(&content)?;
     crate::theme::attach(&framework(&content), env)?;
 
     // Toolbar: WinUI exposes a custom title-bar element; when the window
     // declares a toolbar, host it in the title bar area.
-    if let Some(toolbar) = desc.toolbar {
-        let toolbar_element = renderer.render_any(toolbar, env);
+    if let Some(toolbar) = toolbar {
+        let toolbar_element = toolbar.render(renderer, env);
         window.SetTitleBar(&toolbar_element)?;
     }
 
@@ -114,7 +160,7 @@ pub fn open_window(
     // colour otherwise, following both a switch between the two and a change
     // of the colour.
     {
-        let resolved = painted_background(&desc.background, env);
+        let resolved = painted_background(desc.background(), env);
         let weak = content.downgrade().expect("UIElement weak ref");
         let queue = window.DispatcherQueue()?;
         let (initial, guard) = subscribe_then_get(&resolved, move |ctx| {
@@ -139,7 +185,7 @@ pub fn open_window(
     {
         let queue = window.DispatcherQueue()?;
         let weak = window.downgrade().expect("Window weak ref");
-        let (initial, guard) = subscribe_then_get(&desc.style, move |ctx| {
+        let (initial, guard) = subscribe_then_get(desc.style(), move |ctx| {
             let style = ctx.into_value();
             let weak = weak.clone();
             let queue = queue.clone();
@@ -157,7 +203,7 @@ pub fn open_window(
     {
         let ui = ui.clone();
         let weak = window.downgrade().expect("Window weak ref");
-        let (initial, guard) = subscribe_then_get(&desc.title, move |ctx| {
+        let (initial, guard) = subscribe_then_get(desc.title(), move |ctx| {
             let title = ctx.into_value();
             let weak = weak.clone();
             let ui = ui.clone();
@@ -200,7 +246,7 @@ pub fn open_window(
     // the window out of it releases the tree. The drop itself is deferred
     // to the dispatcher — the handler's own subscription lives in that
     // tree and cannot die mid-callback.
-    let state = desc.state.clone();
+    let state = desc.state().clone();
     let closed_hwnd_state = hwnd_state.clone();
     let termination = env.get::<crate::app::WindowTermination>().cloned();
     let owner: Rc<RefCell<Option<Window>>> = Rc::new(RefCell::new(None));
@@ -217,13 +263,13 @@ pub fn open_window(
     })?;
     store_event_revoker(&framework(&content), revoker);
 
-    install_state(&window, &desc.state, &content, &hwnd_state, &ui);
+    install_state(&window, desc.state(), &content, &hwnd_state, &ui);
 
-    install_state_writeback(&window, &desc.state, &desc.level, &content)?;
-    install_level(&window, &desc.level, &content, &hwnd_state, &ui);
-    install_attention(&window, &desc.attention, &content, &hwnd_state, &ui)?;
-    install_icon(&desc.icon, &content, &hwnd_state, &ui);
-    install_resize_increments(desc.resize_increments.as_ref(), &content, &hwnd_state, &ui);
+    install_state_writeback(&window, desc.state(), desc.level(), &content)?;
+    install_level(&window, desc.level(), &content, &hwnd_state, &ui);
+    install_attention(&window, desc.attention(), &content, &hwnd_state, &ui)?;
+    install_icon(desc.icon(), &content, &hwnd_state, &ui);
+    install_resize_increments(desc.resize_increments(), &content, &hwnd_state, &ui);
 
     // The `Closed` handler holds the window from here on: nothing else
     // keeps a `Window` reference, so `Closed` emptying the cell ends the
@@ -552,7 +598,7 @@ impl Drop for NativeIcon {
 /// live on it.
 fn window_root(
     view: &UIElement,
-    menu_bar: &nami::Computed<Vec<ResolvedMenuItem>>,
+    menu_bar: &nami::Computed<Vec<ResolvedMenuItem<NoopSlot>>>,
     env: &Environment,
     ui: &UiThread,
 ) -> windows_core::Result<UIElement> {

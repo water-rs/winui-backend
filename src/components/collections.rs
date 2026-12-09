@@ -5,17 +5,18 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use nami::Signal;
-use waterui::component::list::ListConfig;
+use waterui_backend_core::ChildView;
+use waterui_controls::badge::BadgeValue;
+use waterui_controls::list::ListConfig;
+use waterui_controls::slot::IconSlot;
 use waterui_core::id::Id;
-use waterui_core::views::{ViewSnapshot, Views};
-use waterui_core::{Environment, Native};
-use waterui_navigation::tab::{NativeTabStyle, TabIcon, TabsLayout};
+use waterui_core::{Environment, NativeView as _};
+use waterui_navigation::tab::{TabStyle, TabsLayout};
 use windows_core::{Interface, Ref, implement};
 
 #[allow(clippy::wildcard_imports)] // the generated namespace
 use crate::bindings::*;
-use crate::component::WinUiComponent;
-use crate::executor::{UiThread, enqueue_on_ui_thread};
+use crate::component::WinUiNode;
 use crate::renderer::WinUiRenderer;
 use crate::util::{framework, store_event_revoker, store_watcher_guards};
 
@@ -27,10 +28,7 @@ use crate::util::{framework, store_event_revoker, store_watcher_guards};
 /// the UI thread on eager realization.
 #[implement(IElementFactory)]
 struct RowFactory {
-    snapshot:
-        Rc<RefCell<waterui_core::views::AnyViewsSnapshot<waterui::component::list::ListItem>>>,
-    env: Environment,
-    ui: UiThread,
+    build_row: Box<dyn Fn(usize) -> UIElement>,
 }
 
 impl IElementFactory_Impl for RowFactory_Impl {
@@ -42,13 +40,7 @@ impl IElementFactory_Impl for RowFactory_Impl {
                 .Value()?,
         )
         .expect("row indices are non-negative");
-        let item = self
-            .snapshot
-            .borrow()
-            .get_view(index)
-            .expect("ItemsRepeater only requests indices below the items-source count");
-        let mut renderer = WinUiRenderer::new(self.ui.clone());
-        Ok(renderer.render_any(item.content, &self.env))
+        Ok((self.build_row)(index))
     }
 
     fn RecycleElement(&self, _args: Ref<ElementFactoryRecycleArgs>) -> windows_core::Result<()> {
@@ -70,40 +62,56 @@ fn index_vector(count: usize) -> windows_core::IInspectable {
         .expect("IVector is an IInspectable")
 }
 
-impl WinUiComponent for Native<ListConfig> {
-    /// Renders a virtualizing `ItemsRepeater` inside a `ScrollViewer`; rows
-    /// are realized lazily through `RowFactory`.
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let config = self.into_inner();
-        let contents = config.contents.clone();
-        let env = env.clone();
+/// Renders a virtualizing `ItemsRepeater` inside a `ScrollViewer`; rows are
+/// realized lazily through `RowFactory`.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn render_list<C: ChildView<WinUiRenderer>>(
+    config: &ListConfig<C>,
+    env: &Environment,
+    renderer: &WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = config.stretch_axis();
+    let contents = config.contents().clone();
+    let env = env.clone();
 
-        let repeater = ItemsRepeater::new().expect("ItemsRepeater::new");
-        let row_snapshot = Rc::new(RefCell::new(contents.snapshot()));
-        let factory: IElementFactory = RowFactory {
-            snapshot: row_snapshot.clone(),
-            env: env.clone(),
-            ui: renderer.ui_thread().clone(),
-        }
-        .into();
-        repeater
-            .SetItemTemplate(
-                &factory
-                    .cast::<windows_core::IInspectable>()
-                    .expect("IElementFactory is an IInspectable"),
-            )
-            .expect("ItemsRepeater::SetItemTemplate");
-        repeater
-            .SetItemsSource(&index_vector(row_snapshot.borrow().len()))
-            .expect("ItemsRepeater::SetItemsSource");
+    let repeater = ItemsRepeater::new().expect("ItemsRepeater::new");
+    let row_snapshot = Rc::new(RefCell::new(contents.snapshot()));
+    let factory: IElementFactory = RowFactory {
+        build_row: {
+            let snapshot = row_snapshot.clone();
+            let env = env.clone();
+            let ui = renderer.ui_thread().clone();
+            Box::new(move |index| {
+                let item = snapshot
+                    .borrow()
+                    .get_view(index)
+                    .expect("ItemsRepeater only requests indices below the items-source count");
+                let mut renderer = WinUiRenderer::new(ui.clone());
+                item.realize(&mut renderer, &env, ()).into_element()
+            })
+        },
+    }
+    .into();
+    repeater
+        .SetItemTemplate(
+            &factory
+                .cast::<windows_core::IInspectable>()
+                .expect("IElementFactory is an IInspectable"),
+        )
+        .expect("ItemsRepeater::SetItemTemplate");
+    repeater
+        .SetItemsSource(&index_vector(row_snapshot.borrow().len()))
+        .expect("ItemsRepeater::SetItemsSource");
 
-        // Reactive refresh: a changed collection swaps the items source and
-        // the repeater re-virtualizes against the new count.
-        let ui = renderer.ui_thread().clone();
-        let weak = repeater
-            .downgrade()
-            .expect("ItemsRepeater supports weak refs");
-        let mut guards = vec![contents.watch(.., move |ctx, _change| {
+    // Reactive refresh: a changed collection swaps the items source and
+    // the repeater re-virtualizes against the new count.
+    let ui = renderer.ui_thread().clone();
+    let weak = repeater
+        .downgrade()
+        .expect("ItemsRepeater supports weak refs");
+    let mut guards = vec![contents.watch(.., {
+        let row_snapshot = row_snapshot.clone();
+        move |ctx, _change| {
             let snapshot = ctx.value().clone();
             let weak = weak.clone();
             let ui = ui.clone();
@@ -120,116 +128,166 @@ impl WinUiComponent for Native<ListConfig> {
                         .expect("ItemsRepeater::SetItemsSource");
                 }
             });
-        })];
-
-        // Programmatic scroll-to-index: realize the target row, then ask the
-        // ancestor ScrollViewer to bring it into view. A request without an
-        // animation jumps; any animation plays the viewer's own animated
-        // scroll, the platform motion `Animation::Default` names.
-        if let Some(controller) = config.scroll_controller {
-            let request = controller.request();
-            let queue = renderer.executor().queue().clone();
-            let weak = repeater.downgrade().expect("weak ref");
-            guards.push(controller.generation().watch(move |_| {
-                let request = request.snapshot();
-                let weak = weak.clone();
-                let queue = queue.clone();
-                enqueue_on_ui_thread(&queue, move || {
-                    if let Some(repeater) = weak.upgrade() {
-                        let options =
-                            BringIntoViewOptions::new().expect("BringIntoViewOptions::new");
-                        options
-                            .SetAnimationDesired(request.animation.is_some())
-                            .expect("BringIntoViewOptions::SetAnimationDesired");
-                        repeater
-                            .GetOrCreateElement(
-                                i32::try_from(request.target)
-                                    .expect("scroll target index fits i32"),
-                            )
-                            .expect("ItemsRepeater::GetOrCreateElement")
-                            .StartBringIntoViewWithOptions(&options)
-                            .expect("UIElement::StartBringIntoViewWithOptions");
-                    }
-                });
-            }));
         }
+    })];
 
-        let viewer = ScrollViewer::new().expect("ScrollViewer::new");
-        viewer
-            .SetVerticalScrollBarVisibility(ScrollBarVisibility::Auto)
-            .expect("ScrollViewer::SetVerticalScrollBarVisibility");
-        viewer
-            .SetHorizontalScrollBarVisibility(ScrollBarVisibility::Disabled)
-            .expect("ScrollViewer::SetHorizontalScrollBarVisibility");
-        viewer
-            .cast::<ContentControl>()
-            .expect("ScrollViewer is a ContentControl")
-            .SetContent(&repeater.cast::<UIElement>().expect("UIElement"))
-            .expect("ContentControl::SetContent");
-
-        let element = framework(&viewer.cast().expect("UIElement"));
-        store_watcher_guards(&element, guards);
-        element.cast().expect("FrameworkElement is a UIElement")
+    // Programmatic scroll-to-tag: resolve the target tag to its row index,
+    // realize that row, and ask the ancestor ScrollViewer to bring it into
+    // view.
+    if let Some(controller) = config.scroll_controller() {
+        let request = controller.request();
+        let row_tags = controller.row_tags().clone();
+        let ui = renderer.ui_thread().clone();
+        let weak = repeater.downgrade().expect("weak ref");
+        let row_snapshot = row_snapshot.clone();
+        guards.push(controller.generation().watch(move |_| {
+            let request = request.snapshot();
+            let weak = weak.clone();
+            let row_tags = row_tags.clone();
+            let row_snapshot = row_snapshot.clone();
+            ui.enqueue(move || {
+                let target = *request.target();
+                let target_index = {
+                    let snapshot = row_snapshot.borrow();
+                    snapshot.range().find(|&index| {
+                        snapshot
+                            .get_id(index)
+                            .and_then(|raw_id| row_tags.tag(raw_id))
+                            == Some(target)
+                    })
+                };
+                if let Some(index) = target_index
+                    && let Some(repeater) = weak.upgrade()
+                {
+                    let options = BringIntoViewOptions::new().expect("BringIntoViewOptions::new");
+                    options
+                        .SetAnimationDesired(request.animation().is_some())
+                        .expect("BringIntoViewOptions::SetAnimationDesired");
+                    repeater
+                        .GetOrCreateElement(
+                            i32::try_from(index).expect("scroll target index fits i32"),
+                        )
+                        .expect("ItemsRepeater::GetOrCreateElement")
+                        .StartBringIntoViewWithOptions(&options)
+                        .expect("UIElement::StartBringIntoViewWithOptions");
+                }
+            });
+        }));
     }
+
+    let viewer = ScrollViewer::new().expect("ScrollViewer::new");
+    viewer
+        .SetVerticalScrollBarVisibility(ScrollBarVisibility::Auto)
+        .expect("ScrollViewer::SetVerticalScrollBarVisibility");
+    viewer
+        .SetHorizontalScrollBarVisibility(ScrollBarVisibility::Disabled)
+        .expect("ScrollViewer::SetHorizontalScrollBarVisibility");
+    viewer
+        .cast::<ContentControl>()
+        .expect("ScrollViewer is a ContentControl")
+        .SetContent(&repeater.cast::<UIElement>().expect("UIElement"))
+        .expect("ContentControl::SetContent");
+
+    let element = framework(&viewer.cast().expect("UIElement"));
+    store_watcher_guards(&element, guards);
+    WinUiNode::new(
+        element.cast().expect("FrameworkElement is a UIElement"),
+        stretch_axis,
+    )
 }
 
-impl WinUiComponent for TabsLayout {
-    /// Renders a `TabView` for the tab-bar style and a `NavigationView` in
-    /// `Left` pane mode for the sidebar style.
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        match self.style {
-            NativeTabStyle::Sidebar => render_sidebar_tabs(self, env, renderer),
-            NativeTabStyle::Automatic | NativeTabStyle::TabBar => {
-                render_tab_view(self, env, renderer)
-            }
+/// Renders a `TabView` for the tab-bar style and a `NavigationView` in `Left`
+/// pane mode for the sidebar style.
+pub(crate) fn render_tabs<C: ChildView<WinUiRenderer>>(
+    layout: TabsLayout<C>,
+    env: &Environment,
+    renderer: &mut WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = layout.stretch_axis();
+    let element = match layout.style() {
+        TabStyle::Sidebar => render_sidebar_tabs(layout, env, renderer),
+        _ => render_tab_view(layout, env, renderer),
+    };
+    WinUiNode::new(element, stretch_axis)
+}
+
+/// Applies a [`BadgeValue`] to an `InfoBadge` / visibility pair.
+fn apply_badge_value(host: &Border, value: &BadgeValue, env: &Environment) {
+    let host_ui: UIElement = host.cast().expect("Border is a UIElement");
+    match value {
+        BadgeValue::Hidden | BadgeValue::Count(0) => {
+            host_ui
+                .SetVisibility(Visibility::Collapsed)
+                .expect("UIElement::SetVisibility");
+        }
+        BadgeValue::Dot => {
+            let badge = InfoBadge::new().expect("InfoBadge::new");
+            badge.SetValue(-1).expect("InfoBadge::SetValue");
+            host.SetChild(&badge.cast::<UIElement>().expect("UIElement"))
+                .expect("Border::SetChild");
+            host_ui
+                .SetVisibility(Visibility::Visible)
+                .expect("UIElement::SetVisibility");
+        }
+        BadgeValue::Count(count) => {
+            let badge = InfoBadge::new().expect("InfoBadge::new");
+            badge
+                .SetValue(i32::try_from(*count).unwrap_or(i32::MAX))
+                .expect("InfoBadge::SetValue");
+            host.SetChild(&badge.cast::<UIElement>().expect("UIElement"))
+                .expect("Border::SetChild");
+            host_ui
+                .SetVisibility(Visibility::Visible)
+                .expect("UIElement::SetVisibility");
+        }
+        BadgeValue::Text(text) => {
+            let block = TextBlock::new().expect("TextBlock::new");
+            let plain = text
+                .resolve(env)
+                .content()
+                .snapshot()
+                .to_plain()
+                .to_string();
+            block.SetText(plain.as_str()).expect("TextBlock::SetText");
+            host.SetChild(&block.cast::<UIElement>().expect("UIElement"))
+                .expect("Border::SetChild");
+            host_ui
+                .SetVisibility(Visibility::Visible)
+                .expect("UIElement::SetVisibility");
         }
     }
 }
 
 /// Builds the tab header: optional icon view, the label view, and an optional
 /// badge — combined in a horizontal panel when needed.
-fn tab_header(
-    label_view: waterui_core::AnyView,
-    icon: Option<TabIcon>,
-    badge: Option<nami::Computed<i32>>,
+fn tab_header<C: ChildView<WinUiRenderer>>(
+    label_view: C,
+    icon: Option<&IconSlot<C>>,
+    badge: Option<&nami::Computed<BadgeValue>>,
     env: &Environment,
     renderer: &mut WinUiRenderer,
-    queue: &DispatcherQueue,
     guards: &mut Vec<nami::watcher::BoxWatcherGuard>,
 ) -> UIElement {
-    let label = renderer.render_any(label_view, env);
-
-    let icon_element = icon.map(|icon| match icon {
-        TabIcon::System(system) => {
-            let symbol = super::graphics::segoe_symbol_for(system.name.as_str())
-                .expect("tab system icon must have a Segoe Fluent equivalent");
-            let icon_element = SymbolIcon::new().expect("SymbolIcon::new");
-            icon_element
-                .SetSymbol(symbol)
-                .expect("SymbolIcon::SetSymbol");
-            icon_element.cast::<UIElement>().expect("UIElement")
-        }
-        TabIcon::View(builder) => renderer.render_any(builder.build(), env),
-    });
+    let label = label_view.realize(renderer, env, ()).into_element();
+    let icon_element = icon.map(|icon| icon.build().realize(renderer, env, ()).into_element());
 
     let badge_element = badge.map(|badge| {
-        let element = InfoBadge::new().expect("InfoBadge::new");
-        element
-            .SetValue(badge.snapshot())
-            .expect("InfoBadge::SetValue");
-        let weak = element.downgrade().expect("weak ref");
-        let queue = queue.clone();
+        let host = Border::new().expect("Border::new");
+        apply_badge_value(&host, &badge.snapshot(), env);
+        let weak = host.downgrade().expect("weak ref");
+        let ui = renderer.ui_thread().clone();
+        let env_for_watch = env.clone();
         guards.push(badge.watch(move |ctx| {
             let value = ctx.into_value();
             let weak = weak.clone();
-            let queue = queue.clone();
-            enqueue_on_ui_thread(&queue, move || {
-                if let Some(badge) = weak.upgrade() {
-                    badge.SetValue(value).expect("InfoBadge::SetValue");
+            let env = env_for_watch.clone();
+            ui.enqueue(move || {
+                if let Some(host) = weak.upgrade() {
+                    apply_badge_value(&host, &value, &env);
                 }
             });
         }));
-        element.cast::<UIElement>().expect("UIElement")
+        host.cast::<UIElement>().expect("UIElement")
     });
 
     if icon_element.is_none() && badge_element.is_none() {
@@ -252,47 +310,57 @@ fn tab_header(
     panel.cast().expect("StackPanel is a UIElement")
 }
 
-fn render_tab_view(
-    layout: TabsLayout,
+#[allow(clippy::too_many_lines)]
+fn render_tab_view<C: ChildView<WinUiRenderer>>(
+    layout: TabsLayout<C>,
     env: &Environment,
     renderer: &mut WinUiRenderer,
 ) -> UIElement {
+    let (selection, tabs, _style, _minimize, _accessory) = layout.into_parts();
     let tab_view = TabView::new().expect("TabView::new");
     tab_view
         .SetIsAddTabButtonVisible(false)
         .expect("TabView::SetIsAddTabButtonVisible");
 
-    let ids: Vec<Id> = layout.tabs.iter().map(|tab| tab.id).collect();
+    let snapshot = tabs.snapshot();
+    let mut ids: Vec<Id> = Vec::with_capacity(snapshot.len());
     let mut guards = Vec::new();
+    let mut items: Vec<windows_core::IInspectable> = Vec::with_capacity(snapshot.len());
 
-    let mut items: Vec<windows_core::IInspectable> = Vec::new();
-    for tab in layout.tabs {
+    for index in snapshot.range() {
+        let id = snapshot
+            .get_id(index)
+            .expect("TabsLayout snapshot yields valid id");
+        let tab = snapshot
+            .get_view(index)
+            .expect("TabsLayout snapshot yields valid tab");
+        ids.push(id);
+
         let item = TabViewItem::new().expect("TabViewItem::new");
-        let queue = renderer.executor().queue().clone();
         let header = tab_header(
-            tab.label,
-            tab.icon,
-            tab.badge,
+            tab.label().build(),
+            tab.icon(),
+            tab.badge(),
             env,
             renderer,
-            &queue,
             &mut guards,
         );
         item.SetHeader(&header).expect("TabViewItem::SetHeader");
         item.SetIsClosable(false)
             .expect("TabViewItem::SetIsClosable");
 
-        // The tab content is a lazily built `NavigationView`; inside a tab the
-        // bar collapses, matching the GTK backend which renders its content.
-        let navigation_view = tab.content.build();
-        let content = renderer.render_any(navigation_view.content, env);
+        let content = tab
+            .content()
+            .build()
+            .realize(renderer, env, ())
+            .into_element();
         item.cast::<ContentControl>()
             .expect("TabViewItem is a ContentControl")
             .SetContent(&content)
             .expect("ContentControl::SetContent");
         item.cast::<Control>()
             .expect("TabViewItem is a Control")
-            .SetIsEnabled(tab.enabled.snapshot())
+            .SetIsEnabled(tab.enabled().snapshot())
             .expect("Control::SetIsEnabled");
         items.push(
             item.cast::<windows_core::IInspectable>()
@@ -321,7 +389,7 @@ fn render_tab_view(
         .SetVerticalAlignment(VerticalAlignment::Stretch)
         .expect("SetVerticalAlignment");
 
-    if let Some(index) = ids.iter().position(|id| *id == layout.selection.snapshot()) {
+    if let Some(index) = ids.iter().position(|id| *id == selection.snapshot()) {
         // Selection must go through `SelectedItem`: on an `ItemsSource`-bound
         // list `SelectedIndex` cannot push into the `ListView` before its
         // containers exist, so the item stays unselected and content blank.
@@ -330,7 +398,7 @@ fn render_tab_view(
             .expect("TabView::SetSelectedItem");
     }
 
-    let selection = layout.selection.clone();
+    let selection_for_event = selection.clone();
     let ids_for_event = ids.clone();
     let revoker = tab_view
         .SelectionChanged(move |sender, _args| {
@@ -344,9 +412,9 @@ fn render_tab_view(
                     .as_slice()
                     .get(usize::try_from(index).expect("index non-negative"))
                     .copied()
-                && selection.snapshot() != id
+                && selection_for_event.snapshot() != id
             {
-                selection.set(id);
+                selection_for_event.set(id);
             }
         })
         .expect("TabView::SelectionChanged");
@@ -355,7 +423,7 @@ fn render_tab_view(
 
     let ui = renderer.ui_thread().clone();
     let weak = tab_view.downgrade().expect("weak ref");
-    guards.push(layout.selection.watch(move |ctx| {
+    guards.push(selection.watch(move |ctx| {
         let value = ctx.into_value();
         let weak = weak.clone();
         let ui = ui.clone();
@@ -379,11 +447,12 @@ fn render_tab_view(
 }
 
 #[allow(clippy::too_many_lines)] // flat registration/wiring code
-fn render_sidebar_tabs(
-    layout: TabsLayout,
+fn render_sidebar_tabs<C: ChildView<WinUiRenderer>>(
+    layout: TabsLayout<C>,
     env: &Environment,
     renderer: &mut WinUiRenderer,
 ) -> UIElement {
+    let (selection, tabs, _style, _minimize, _accessory) = layout.into_parts();
     let nav = NavigationView::new().expect("NavigationView::new");
     nav.cast::<INavigationView2>()
         .expect("NavigationView supports INavigationView2")
@@ -396,21 +465,33 @@ fn render_sidebar_tabs(
         &nav.MenuItems().expect("NavigationView::MenuItems"),
     );
 
-    let ids: Vec<Id> = layout.tabs.iter().map(|tab| tab.id).collect();
+    let snapshot = tabs.snapshot();
+    let mut ids: Vec<Id> = Vec::with_capacity(snapshot.len());
     let mut guards = Vec::new();
+    let mut contents: Vec<UIElement> = Vec::with_capacity(snapshot.len());
 
-    let mut contents: Vec<UIElement> = Vec::with_capacity(layout.tabs.len());
-    for tab in layout.tabs {
-        contents.push(renderer.render_any(tab.content.build().content, env));
+    for index in snapshot.range() {
+        let id = snapshot
+            .get_id(index)
+            .expect("TabsLayout snapshot yields valid id");
+        let tab = snapshot
+            .get_view(index)
+            .expect("TabsLayout snapshot yields valid tab");
+        ids.push(id);
+        contents.push(
+            tab.content()
+                .build()
+                .realize(renderer, env, ())
+                .into_element(),
+        );
+
         let item = NavigationViewItem::new().expect("NavigationViewItem::new");
-        let queue = renderer.executor().queue().clone();
         let header = tab_header(
-            tab.label,
-            tab.icon,
-            tab.badge,
+            tab.label().build(),
+            tab.icon(),
+            tab.badge(),
             env,
             renderer,
-            &queue,
             &mut guards,
         );
         item.cast::<ContentControl>()
@@ -419,7 +500,7 @@ fn render_sidebar_tabs(
             .expect("ContentControl::SetContent");
         item.cast::<Control>()
             .expect("NavigationViewItem is a Control")
-            .SetIsEnabled(tab.enabled.snapshot())
+            .SetIsEnabled(tab.enabled().snapshot())
             .expect("Control::SetIsEnabled");
         menu_items
             .Append(
@@ -444,7 +525,7 @@ fn render_sidebar_tabs(
         })
     };
 
-    if let Some(index) = ids.iter().position(|id| *id == layout.selection.snapshot()) {
+    if let Some(index) = ids.iter().position(|id| *id == selection.snapshot()) {
         let selected = menu_items
             .GetAt(u32::try_from(index).expect("tab index fits u32"))
             .expect("IVector::GetAt");
@@ -452,7 +533,7 @@ fn render_sidebar_tabs(
         show(index);
     }
 
-    let selection = layout.selection.clone();
+    let selection_for_event = selection.clone();
     let ids_for_event = ids.clone();
     let show_for_event = show.clone();
     let revoker = nav
@@ -475,9 +556,9 @@ fn render_sidebar_tabs(
                 let index = index as usize;
                 show_for_event(index);
                 if let Some(id) = ids_for_event.as_slice().get(index).copied()
-                    && selection.snapshot() != id
+                    && selection_for_event.snapshot() != id
                 {
-                    selection.set(id);
+                    selection_for_event.set(id);
                 }
             }
         })
@@ -487,7 +568,7 @@ fn render_sidebar_tabs(
 
     let ui = renderer.ui_thread().clone();
     let weak = nav.downgrade().expect("weak ref");
-    guards.push(layout.selection.watch(move |ctx| {
+    guards.push(selection.watch(move |ctx| {
         let value = ctx.into_value();
         let weak = weak.clone();
         let ui = ui.clone();

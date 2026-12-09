@@ -24,13 +24,13 @@ use executor_core::LocalExecutor;
 use executor_core::async_task::AsyncTask;
 use nami::Signal;
 use nami::watcher::BoxWatcherGuard;
-use waterui_core::{Environment, Native};
+use waterui_core::{Environment, NativeView as _};
 use waterui_video::source::{Delivery, MediaItem};
 use waterui_video::video::{
-    AudioTrackInfo, AudioTrackSelection, BoundVideoEventHandler, ContentMode, Event, LiveWindow,
+    AudioTrackInfo, AudioTrackSelection, BoundVideoEventHandler, ContentMode, LiveWindow,
     NativeVideoConfig, NativeVideoPlayerConfig, PlaybackConfiguration, PlaybackOutputPath,
     PlaybackPowerPolicy, SubtitleSelection, SubtitleTrackInfo, SubtitleTrackOrigin, TimedMetadata,
-    TrackCatalog, VideoProjection, VideoTrackInfo, VideoTrackSelection,
+    TrackCatalog, VideoEvent as Event, VideoProjection, VideoTrackInfo, VideoTrackSelection,
 };
 use waterui_video::{PlaybackPhase, PlayerController, RepeatMode};
 use windows_core::{IInspectable, InRef, Interface};
@@ -38,7 +38,7 @@ use windows_core::{IInspectable, InRef, Interface};
 use crate::background_events::background_handler;
 #[allow(clippy::wildcard_imports)] // the generated namespace
 use crate::bindings::*;
-use crate::component::WinUiComponent;
+use crate::component::WinUiNode;
 use crate::executor::{DispatcherQueueExecutor, UiThread};
 use crate::renderer::WinUiRenderer;
 use crate::util::{
@@ -61,11 +61,11 @@ fn seconds_timespan(seconds: f64) -> windows_time::TimeSpan {
 }
 
 /// Maps a `WaterUI` content mode onto the `MediaPlayerElement` stretch.
-const fn content_mode_stretch(mode: ContentMode) -> Stretch {
+const fn content_mode_stretch(mode: Option<ContentMode>) -> Stretch {
     match mode {
-        ContentMode::Fit => Stretch::Uniform,
-        ContentMode::Fill => Stretch::UniformToFill,
-        ContentMode::Stretch => Stretch::Fill,
+        Some(ContentMode::Fit) => Stretch::Uniform,
+        Some(ContentMode::Fill) => Stretch::UniformToFill,
+        None => Stretch::Fill,
     }
 }
 
@@ -182,8 +182,6 @@ struct VideoCoordinator {
     item_revokers: RefCell<Vec<windows_core::EventRevoker>>,
     /// `CueEntered` subscriptions — re-armed whenever the track list mutates.
     cue_revokers: RefCell<Vec<windows_core::EventRevoker>>,
-    /// `Video::loops` folded into the looping policy.
-    loops: bool,
     /// `true` while the active source is a live adaptive stream.
     live: Cell<bool>,
     /// Monotonic load counter — stale async source creations drop out.
@@ -435,16 +433,16 @@ impl VideoCoordinator {
         };
         let _ = props.SetType(MediaPlaybackType::Video);
         if let Ok(video) = props.VideoProperties()
-            && let Some(title) = item.metadata.title()
+            && let Some(title) = item.get_metadata().title()
         {
             let _ = video.SetTitle(title);
         }
         if let Ok(music) = props.MusicProperties() {
-            if let Some(artist) = item.metadata.artist() {
+            if let Some(artist) = item.get_metadata().artist() {
                 let _ = music.SetArtist(artist);
             }
             if let Ok(music2) = music.cast::<IMusicDisplayProperties2>()
-                && let Some(album) = item.metadata.album()
+                && let Some(album) = item.get_metadata().album()
             {
                 let _ = music2.SetAlbumTitle(album);
             }
@@ -481,16 +479,16 @@ impl VideoCoordinator {
     }
 
     fn update_repeat(&self) {
-        let looping = self.loops || self.repeat.snapshot() == RepeatMode::One;
+        let looping = self.repeat.snapshot() == RepeatMode::One;
         let _ = self.player.SetIsLoopingEnabled(looping);
         if let Ok(smtc) = self
             .system_media_transport_controls()
             .and_then(|s| s.cast::<ISystemMediaTransportControls2>())
         {
             let mode = match self.repeat.snapshot() {
-                RepeatMode::Off => MediaPlaybackAutoRepeatMode::None,
                 RepeatMode::One => MediaPlaybackAutoRepeatMode::Track,
                 RepeatMode::All => MediaPlaybackAutoRepeatMode::List,
+                _ => MediaPlaybackAutoRepeatMode::None,
             };
             let _ = smtc.SetAutoRepeatMode(mode);
         }
@@ -567,8 +565,8 @@ impl VideoCoordinator {
     fn attach(this: &Rc<Self>, item: &MediaItem, source: &MediaSource, live: bool) {
         this.live.set(live);
 
-        for track in &item.subtitle_tracks {
-            if let Ok(uri) = Uri::CreateUri(track.source.as_str())
+        for track in item.subtitle_tracks() {
+            if let Ok(uri) = Uri::CreateUri(track.source().as_str())
                 && let Ok(timed) = TimedTextSource::CreateFromUri(&uri)
                 && let Ok(sources) = source
                     .cast::<IMediaSource2>()
@@ -691,14 +689,14 @@ enum ResolvedSource {
 }
 
 async fn resolve_media_source(item: &MediaItem) -> Result<ResolvedSource, String> {
-    let text = item.source.as_str();
+    let text = item.source().as_str();
 
-    let file_path = if item.source.is_local() {
+    let file_path = if item.source().is_local() {
         Some(text)
-    } else if item.source.scheme() == Some("file") {
+    } else if item.source().scheme() == Some("file") {
         // `file:///C:/x` reports its path as `/C:/x` — drop the leading slash
         // when it prefixes a drive letter.
-        let path = item.source.path();
+        let path = item.source().path();
         Some(match path.strip_prefix('/') {
             Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
             _ => path,
@@ -706,7 +704,7 @@ async fn resolve_media_source(item: &MediaItem) -> Result<ResolvedSource, String
     } else {
         None
     };
-    if item.delivery == Delivery::Progressive
+    if item.get_delivery() == Delivery::Progressive
         && let Some(path) = file_path
     {
         let file = StorageFile::GetFileFromPathAsync(path)
@@ -717,7 +715,7 @@ async fn resolve_media_source(item: &MediaItem) -> Result<ResolvedSource, String
     }
 
     let uri = Uri::CreateUri(text).map_err(|error| format!("invalid media URL {text}: {error}"))?;
-    if item.delivery == Delivery::Progressive {
+    if item.get_delivery() == Delivery::Progressive {
         return Ok(ResolvedSource::Uri(uri));
     }
 
@@ -743,7 +741,7 @@ fn materialize_media_source(
     resolved: ResolvedSource,
     initial_bitrate: u32,
 ) -> Result<(MediaSource, bool), String> {
-    let text = item.source.as_str();
+    let text = item.source().as_str();
     match resolved {
         ResolvedSource::File(file) => MediaSource::CreateFromStorageFile(&file)
             .map(|source| (source, false))
@@ -787,11 +785,10 @@ where
 /// Builds a `MediaPlayerElement` + `MediaPlayer` pair wired to `playback`.
 fn video_element(
     playback: PlaybackConfiguration<Option<BoundVideoEventHandler>>,
-    content_mode: ContentMode,
+    content_mode: Option<ContentMode>,
     projection: &VideoProjection,
     show_controls: bool,
-    loops: bool,
-    renderer: &mut WinUiRenderer,
+    renderer: &WinUiRenderer,
 ) -> UIElement {
     assert!(
         !projection.is_spherical(),
@@ -812,7 +809,7 @@ fn video_element(
     let player = MediaPlayer::new().expect("MediaPlayer::new");
     let player3 = player.cast::<IMediaPlayer3>().expect("IMediaPlayer3");
     player3
-        .SetRealTimePlayback(playback.playback_policy.realtime)
+        .SetRealTimePlayback(playback.playback_policy.realtime())
         .expect("MediaPlayer::SetRealTimePlayback");
     let session = player3
         .PlaybackSession()
@@ -821,7 +818,7 @@ fn video_element(
         .SetMediaPlayer(&player)
         .expect("MediaPlayerElement::SetMediaPlayer");
 
-    if playback.playback_policy.power != PlaybackPowerPolicy::PlatformManaged {
+    if playback.playback_policy.get_power() != PlaybackPowerPolicy::PlatformManaged {
         if let Some(handler) = &playback.on_event {
             handler.call(Event::Error {
                 message: String::from(
@@ -833,8 +830,9 @@ fn video_element(
         playback.phase.set(PlaybackPhase::Failed);
     }
 
-    let initial_bitrate = u32::try_from(playback.playback_policy.network.initial_bandwidth().get())
-        .unwrap_or(u32::MAX);
+    let initial_bitrate =
+        u32::try_from(playback.playback_policy.network().initial_bandwidth().get())
+            .unwrap_or(u32::MAX);
 
     let (events, receiver) = async_channel::unbounded();
     let executor = renderer.executor().clone();
@@ -852,7 +850,6 @@ fn video_element(
         item: RefCell::new(None),
         item_revokers: RefCell::new(Vec::new()),
         cue_revokers: RefCell::new(Vec::new()),
-        loops,
         live: Cell::new(false),
         source_generation: Cell::new(0),
         source: playback.source,
@@ -1325,32 +1322,36 @@ impl VideoCoordinator {
     }
 }
 
-impl WinUiComponent for Native<NativeVideoConfig> {
-    /// Renders a raw `MediaPlayerElement` without transport controls.
-    fn render(self, _env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let config = self.into_inner();
-        video_element(
-            config.playback,
-            config.content_mode,
-            &config.projection,
-            false,
-            config.loops,
-            renderer,
-        )
-    }
+/// Renders a raw `MediaPlayerElement` without transport controls.
+pub(crate) fn render_video(
+    config: NativeVideoConfig,
+    _env: &Environment,
+    renderer: &WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = config.stretch_axis();
+    let element = video_element(
+        config.playback,
+        config.content_mode,
+        &config.projection,
+        false,
+        renderer,
+    );
+    WinUiNode::new(element, stretch_axis)
 }
 
-impl WinUiComponent for Native<NativeVideoPlayerConfig> {
-    /// Renders a `MediaPlayerElement` with `MediaTransportControls`.
-    fn render(self, _env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let config = self.into_inner();
-        video_element(
-            config.playback,
-            config.content_mode,
-            &config.projection,
-            config.show_controls,
-            false,
-            renderer,
-        )
-    }
+/// Renders a `MediaPlayerElement` with `MediaTransportControls`.
+pub(crate) fn render_video_player(
+    config: NativeVideoPlayerConfig,
+    _env: &Environment,
+    renderer: &WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = config.stretch_axis();
+    let element = video_element(
+        config.playback,
+        config.content_mode,
+        &config.projection,
+        config.show_controls,
+        renderer,
+    );
+    WinUiNode::new(element, stretch_axis)
 }

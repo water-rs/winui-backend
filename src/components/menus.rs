@@ -1,74 +1,135 @@
 //! Menu realization: `ResolvedMenu` as a `DropDownButton` + `MenuFlyout`, the
-//! app's menu bar as a `MenuBar`, and every command's `Shortcut` as a
-//! `KeyboardAccelerator` on its row.
+//! app's menu bar as a `MenuBar`, `.context_menu` as `UIElement.ContextFlyout`,
+//! and every command's `Shortcut` as a `KeyboardAccelerator` on its row.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use nami::{Computed, Signal};
 use waterui::app::Quit;
+use waterui_backend_core::ChildView;
+use waterui_controls::context_menu::ResolvedContextMenu;
 use waterui_controls::menu::{
-    CloseWindowChord, CommandExt, MenuItem, NamedKey, ResolvedCommand, ResolvedMenu,
-    ResolvedMenuItem, ResolvedNestedMenu, Shortcut, ShortcutKey,
+    CloseWindowChord, CommandExt, MenuItem, ResolvedCommand, ResolvedMenu, ResolvedMenuItem,
+    ResolvedNestedMenu, Shortcut, ShortcutKey, ShortcutNamedKey,
 };
-use waterui_core::{Environment, Native};
+use waterui_controls::slot::NoopSlot;
+use waterui_core::{Environment, Metadata, NativeView as _};
 use windows_core::Interface;
 
 #[allow(clippy::wildcard_imports)] // the generated namespace
 use crate::bindings::*;
-use crate::component::WinUiComponent;
+use crate::component::WinUiNode;
 use crate::executor::{UiThread, enqueue_on_ui_thread};
 use crate::renderer::WinUiRenderer;
 use crate::util::{framework, store_event_revoker, store_watcher_guard};
 use crate::window::OwnerWindow;
 
-impl WinUiComponent for Native<ResolvedMenu> {
-    /// Renders a `DropDownButton` that opens a `MenuFlyout` of resolved items.
-    fn render(self, env: &Environment, renderer: &mut WinUiRenderer) -> UIElement {
-        let menu = self.into_inner();
+/// Renders a `DropDownButton` that opens a `MenuFlyout` of resolved items.
+pub(crate) fn render_menu<C: ChildView<WinUiRenderer>>(
+    menu: &ResolvedMenu<C>,
+    env: &Environment,
+    renderer: &mut WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = menu.stretch_axis();
+    let button = DropDownButton::new().expect("DropDownButton::new");
+    let label = menu.label.build().realize(renderer, env, ()).into_element();
+    button
+        .cast::<ContentControl>()
+        .expect("DropDownButton is a ContentControl")
+        .SetContent(&label)
+        .expect("ContentControl::SetContent");
 
-        let button = DropDownButton::new().expect("DropDownButton::new");
-        let label = renderer.render_any(menu.label, env);
-        button
-            .cast::<ContentControl>()
-            .expect("DropDownButton is a ContentControl")
-            .SetContent(&label)
-            .expect("ContentControl::SetContent");
+    let flyout = MenuFlyout::new().expect("MenuFlyout::new");
+    rebuild_flyout(
+        &flyout,
+        &menu.items.snapshot(),
+        env,
+        renderer.ui_thread(),
+        &ShortcutArming::WhileMounted,
+    );
 
-        let flyout = MenuFlyout::new().expect("MenuFlyout::new");
-        rebuild_flyout(
-            &flyout,
-            &menu.items.snapshot(),
-            env,
-            renderer.ui_thread(),
-            &ShortcutArming::WhileMounted,
-        );
+    button
+        .cast::<IButton>()
+        .expect("DropDownButton is a Button")
+        .SetFlyout(&flyout)
+        .expect("IButton::SetFlyout");
 
-        button
-            .cast::<IButton>()
-            .expect("DropDownButton is a Button")
-            .SetFlyout(&flyout)
-            .expect("IButton::SetFlyout");
+    let element: UIElement = button.cast().expect("DropDownButton is a UIElement");
+    watch_items(
+        &menu.items,
+        &flyout,
+        &element,
+        env,
+        renderer.ui_thread(),
+        |flyout, items, env, ui| {
+            rebuild_flyout(flyout, items, env, ui, &ShortcutArming::WhileMounted);
+        },
+    );
+    WinUiNode::new(element, stretch_axis)
+}
 
-        let element: UIElement = button.cast().expect("DropDownButton is a UIElement");
-        watch_items(
-            &menu.items,
-            &flyout,
-            &element,
-            env,
-            renderer.ui_thread(),
-            |flyout, items, env, ui| {
-                rebuild_flyout(flyout, items, env, ui, &ShortcutArming::WhileMounted);
-            },
-        );
-        element
-    }
+/// Attaches a `MenuFlyout` as `UIElement.ContextFlyout` for
+/// `Metadata<ResolvedContextMenu<S>, C>`.
+pub(crate) fn apply_context_menu<S: ChildView<WinUiRenderer>, C: ChildView<WinUiRenderer>>(
+    renderer: &mut WinUiRenderer,
+    metadata: Metadata<ResolvedContextMenu<S>, C>,
+    env: &Environment,
+) -> WinUiNode {
+    let node = metadata.content.realize(renderer, env, ());
+    let element = node.element();
+    let flyout = MenuFlyout::new().expect("MenuFlyout::new");
+    let accelerators = Rc::new(ContextFlyoutAccelerators::default());
+    let arming = ShortcutArming::WhileOpen(Rc::clone(&accelerators));
+
+    let opened_accelerators = Rc::clone(&accelerators);
+    let opened = flyout
+        .cast::<FlyoutBase>()
+        .expect("MenuFlyout is a FlyoutBase")
+        .Opened(move |_sender, _args| {
+            opened_accelerators.opened();
+        })
+        .expect("FlyoutBase::Opened");
+    let closed_accelerators = Rc::clone(&accelerators);
+    let closed = flyout
+        .cast::<FlyoutBase>()
+        .expect("MenuFlyout is a FlyoutBase")
+        .Closed(move |_sender, _args| {
+            closed_accelerators.closed();
+        })
+        .expect("FlyoutBase::Closed");
+    let fe = framework(element);
+    store_event_revoker(&fe, opened);
+    store_event_revoker(&fe, closed);
+
+    rebuild_flyout(
+        &flyout,
+        &metadata.value.items.snapshot(),
+        env,
+        renderer.ui_thread(),
+        &arming,
+    );
+    element
+        .SetContextFlyout(&flyout.cast::<FlyoutBase>().expect("FlyoutBase"))
+        .expect("UIElement::SetContextFlyout");
+
+    watch_items(
+        &metadata.value.items,
+        &flyout,
+        element,
+        env,
+        renderer.ui_thread(),
+        move |flyout, items, env, ui| {
+            rebuild_flyout(flyout, items, env, ui, &arming);
+        },
+    );
+    node
 }
 
 /// Replaces a `MenuFlyout`'s items with freshly built entries.
-pub(crate) fn rebuild_flyout(
+pub(crate) fn rebuild_flyout<S: 'static>(
     flyout: &MenuFlyout,
-    items: &[ResolvedMenuItem],
+    items: &[ResolvedMenuItem<S>],
     env: &Environment,
     ui: &UiThread,
     arming: &ShortcutArming,
@@ -88,9 +149,9 @@ pub(crate) fn rebuild_flyout(
 }
 
 /// Clears `rows` and appends a freshly built `MenuFlyoutItemBase` per item.
-fn fill_rows(
+fn fill_rows<S: 'static>(
     rows: &windows_collections::IVector<MenuFlyoutItemBase>,
-    items: &[ResolvedMenuItem],
+    items: &[ResolvedMenuItem<S>],
     env: &Environment,
     ui: &UiThread,
     arming: &ShortcutArming,
@@ -115,7 +176,7 @@ pub(crate) enum ShortcutArming {
 }
 
 /// The chords a context flyout parks, live only while the flyout reports
-/// open. `register_context_menu` opens and closes them on the flyout's
+/// open. `apply_context_menu` opens and closes them on the flyout's
 /// `Opened`/`Closed`; each rebuild parks the new rows' chords here.
 #[derive(Default)]
 pub(crate) struct ContextFlyoutAccelerators {
@@ -185,90 +246,90 @@ impl ContextFlyoutAccelerators {
     }
 }
 
+/// Builds one `MenuFlyoutItemBase` from a resolved command.
+fn build_command_item<S>(
+    command: &ResolvedCommand<S>,
+    env: &Environment,
+    ui: &UiThread,
+    arming: &ShortcutArming,
+) -> MenuFlyoutItemBase {
+    let entry = MenuFlyoutItem::new().expect("MenuFlyoutItem::new");
+    let text = command.label().content().snapshot().to_plain().to_string();
+    entry
+        .SetText(text.as_str())
+        .expect("MenuFlyoutItem::SetText");
+    entry
+        .cast::<Control>()
+        .expect("MenuFlyoutItem is a Control")
+        .SetIsEnabled(!command.is_disabled().snapshot())
+        .expect("Control::SetIsEnabled");
+
+    if let Some(shortcut) = command.shortcut() {
+        let action = command.action().clone();
+        let env = env.clone();
+        arm_shortcut(&entry, shortcut, arming, move || {
+            action.run(&env);
+        });
+    }
+
+    let action = command.action().clone();
+    let env = env.clone();
+    let revoker = entry
+        .Click(move |_sender, _args| {
+            action.run(&env);
+        })
+        .expect("MenuFlyoutItem::Click");
+    store_event_revoker(&framework(&entry.cast().expect("UIElement")), revoker);
+
+    let weak = entry.downgrade().expect("weak ref");
+    let queue_for_watch = ui.queue().clone();
+    let disabled_guard = command.is_disabled().watch(move |ctx| {
+        let disabled = ctx.into_value();
+        let weak = weak.clone();
+        let queue = queue_for_watch.clone();
+        enqueue_on_ui_thread(&queue, move || {
+            if let Some(entry) = weak.upgrade() {
+                entry
+                    .cast::<Control>()
+                    .expect("MenuFlyoutItem is a Control")
+                    .SetIsEnabled(!disabled)
+                    .expect("SetIsEnabled");
+            }
+        });
+    });
+    store_watcher_guard(
+        &framework(&entry.cast().expect("UIElement")),
+        disabled_guard,
+    );
+
+    entry
+        .cast()
+        .expect("MenuFlyoutItem is a MenuFlyoutItemBase")
+}
+
 /// Builds one `MenuFlyoutItemBase` from a resolved menu item.
-fn build_menu_item(
-    item: &ResolvedMenuItem,
+fn build_menu_item<S: 'static>(
+    item: &ResolvedMenuItem<S>,
     env: &Environment,
     ui: &UiThread,
     arming: &ShortcutArming,
 ) -> MenuFlyoutItemBase {
     match item {
-        ResolvedMenuItem::Command(command) => {
-            let entry = MenuFlyoutItem::new().expect("MenuFlyoutItem::new");
-            let text = command.label.content.snapshot().to_plain().to_string();
-            entry
-                .SetText(text.as_str())
-                .expect("MenuFlyoutItem::SetText");
-            entry
-                .cast::<Control>()
-                .expect("MenuFlyoutItem is a Control")
-                .SetIsEnabled(!command.disabled.snapshot())
-                .expect("Control::SetIsEnabled");
-
-            if let Some(icon) = &command.icon
-                && let Some(symbol) = super::graphics::segoe_symbol_for(icon.name.as_str())
-            {
-                let native = SymbolIcon::new().expect("SymbolIcon::new");
-                native.SetSymbol(symbol).expect("SymbolIcon::SetSymbol");
-                entry
-                    .SetIcon(&native.cast::<IconElement>().expect("IconElement"))
-                    .expect("MenuFlyoutItem::SetIcon");
-            }
-
-            if let Some(shortcut) = &command.shortcut {
-                let action = command.action.clone();
-                let env = env.clone();
-                arm_shortcut(&entry, shortcut, arming, move || action.call(&env));
-            }
-
-            let action = command.action.clone();
-            let env = env.clone();
-            let revoker = entry
-                .Click(move |_sender, _args| {
-                    action.call(&env);
-                })
-                .expect("MenuFlyoutItem::Click");
-            store_event_revoker(&framework(&entry.cast().expect("UIElement")), revoker);
-
-            let weak = entry.downgrade().expect("weak ref");
-            let queue_for_watch = ui.queue().clone();
-            let disabled_guard = command.disabled.watch(move |ctx| {
-                let disabled = ctx.into_value();
-                let weak = weak.clone();
-                let queue = queue_for_watch.clone();
-                enqueue_on_ui_thread(&queue, move || {
-                    if let Some(entry) = weak.upgrade() {
-                        entry
-                            .cast::<Control>()
-                            .expect("MenuFlyoutItem is a Control")
-                            .SetIsEnabled(!disabled)
-                            .expect("SetIsEnabled");
-                    }
-                });
-            });
-            store_watcher_guard(
-                &framework(&entry.cast().expect("UIElement")),
-                disabled_guard,
-            );
-
-            entry
-                .cast()
-                .expect("MenuFlyoutItem is a MenuFlyoutItemBase")
-        }
+        ResolvedMenuItem::Command(command) => build_command_item(command, env, ui, arming),
         ResolvedMenuItem::Divider => MenuFlyoutSeparator::new()
             .expect("MenuFlyoutSeparator::new")
             .cast()
             .expect("MenuFlyoutSeparator is a MenuFlyoutItemBase"),
         ResolvedMenuItem::Menu(nested) => {
             let entry = MenuFlyoutSubItem::new().expect("MenuFlyoutSubItem::new");
-            let text = nested.label.content.snapshot().to_plain().to_string();
+            let text = nested.label().content().snapshot().to_plain().to_string();
             entry
                 .SetText(text.as_str())
                 .expect("MenuFlyoutSubItem::SetText");
             let items = crate::util::vector::<_, MenuFlyoutItemBase>(
                 &entry.Items().expect("MenuFlyoutSubItem::Items"),
             );
-            for child in nested.items.snapshot() {
+            for child in nested.items().snapshot() {
                 items
                     .Append(&build_menu_item(&child, env, ui, arming))
                     .expect("IVector::Append");
@@ -277,24 +338,16 @@ fn build_menu_item(
                 .cast()
                 .expect("MenuFlyoutSubItem is a MenuFlyoutItemBase")
         }
-        ResolvedMenuItem::Quit => build_menu_item(
-            &ResolvedMenuItem::Command(quit_command(env)),
-            env,
-            ui,
-            arming,
-        ),
-        ResolvedMenuItem::CloseWindow => build_menu_item(
-            &ResolvedMenuItem::Command(close_window_command(env)),
-            env,
-            ui,
-            arming,
-        ),
+        ResolvedMenuItem::Quit => build_command_item(&quit_command(env), env, ui, arming),
+        ResolvedMenuItem::CloseWindow => {
+            build_command_item(&close_window_command(env), env, ui, arming)
+        }
     }
 }
 
 /// The platform quit command — hydrolysis's `quit_command` spells it the same
 /// way for Windows.
-fn quit_command(env: &Environment) -> ResolvedCommand {
+fn quit_command(env: &Environment) -> ResolvedCommand<NoopSlot> {
     let quit = env
         .get::<Quit>()
         .expect("Quit is installed before rendering")
@@ -302,23 +355,25 @@ fn quit_command(env: &Environment) -> ResolvedCommand {
     "Exit"
         .action(move || quit.request())
         .shortcut(Shortcut::new('q').command())
-        .resolve(env)
+        .resolve::<NoopSlot>(env)
 }
 
 /// The command a declared `MenuItem::CloseWindow` stands for: it closes the
 /// window the menu is mounted in, with the application's one decided close
 /// chord — Ctrl+W where the command modifier is control — and reads disabled
 /// in a window declared without a close button, as Hydrolysis builds it.
-fn close_window_command(env: &Environment) -> ResolvedCommand {
+fn close_window_command(env: &Environment) -> ResolvedCommand<NoopSlot> {
     let owner = env
         .get::<OwnerWindow>()
         .expect("a window installs its OwnerWindow before rendering its menus")
         .clone();
     let closable = owner.closable();
     let mut command =
-        MenuItem::close_window_command(env, CloseWindowChord::of(env), move || owner.close());
+        MenuItem::close_window_command::<NoopSlot, _>(env, CloseWindowChord::of(env), move || {
+            owner.close();
+        });
     if !closable {
-        command.disabled = Computed::constant(true);
+        command.set_disabled(Computed::constant(true));
     }
     command
 }
@@ -395,62 +450,53 @@ fn arm_shortcut(
 
 /// The virtual key a named shortcut key arms: the Win32 virtual-key code of
 /// the key, which `KeyboardAccelerator` takes as a `VirtualKey`.
-///
-/// # Panics
-///
-/// On a named key the platform's menu accelerators cannot arm.
-fn named_virtual_key(named: NamedKey) -> VirtualKey {
+const fn named_virtual_key(named: ShortcutNamedKey) -> VirtualKey {
     let code = match named {
-        NamedKey::Backspace => 0x08,
-        NamedKey::Tab => 0x09,
-        NamedKey::Clear => 0x0C,
-        NamedKey::Enter => 0x0D,
-        NamedKey::Pause => 0x13,
-        NamedKey::Escape => 0x1B,
-        NamedKey::PageUp => 0x21,
-        NamedKey::PageDown => 0x22,
-        NamedKey::End => 0x23,
-        NamedKey::Home => 0x24,
-        NamedKey::ArrowLeft => 0x25,
-        NamedKey::ArrowUp => 0x26,
-        NamedKey::ArrowRight => 0x27,
-        NamedKey::ArrowDown => 0x28,
-        NamedKey::Select => 0x29,
-        NamedKey::Print => 0x2A,
-        NamedKey::Execute => 0x2B,
-        NamedKey::PrintScreen => 0x2C,
-        NamedKey::Insert => 0x2D,
-        NamedKey::Delete => 0x2E,
-        NamedKey::Help => 0x2F,
-        NamedKey::ContextMenu => 0x5D,
-        NamedKey::F1 => 0x70,
-        NamedKey::F2 => 0x71,
-        NamedKey::F3 => 0x72,
-        NamedKey::F4 => 0x73,
-        NamedKey::F5 => 0x74,
-        NamedKey::F6 => 0x75,
-        NamedKey::F7 => 0x76,
-        NamedKey::F8 => 0x77,
-        NamedKey::F9 => 0x78,
-        NamedKey::F10 => 0x79,
-        NamedKey::F11 => 0x7A,
-        NamedKey::F12 => 0x7B,
-        NamedKey::F13 => 0x7C,
-        NamedKey::F14 => 0x7D,
-        NamedKey::F15 => 0x7E,
-        NamedKey::F16 => 0x7F,
-        NamedKey::F17 => 0x80,
-        NamedKey::F18 => 0x81,
-        NamedKey::F19 => 0x82,
-        NamedKey::F20 => 0x83,
-        NamedKey::F21 => 0x84,
-        NamedKey::F22 => 0x85,
-        NamedKey::F23 => 0x86,
-        NamedKey::F24 => 0x87,
-        _ => panic!(
-            "the shortcut key `{named}` has no Windows virtual key, so a WinUI menu accelerator \
-             cannot arm it; choose a key Windows menus support"
-        ),
+        ShortcutNamedKey::Backspace => 0x08,
+        ShortcutNamedKey::Tab => 0x09,
+        ShortcutNamedKey::Clear => 0x0C,
+        ShortcutNamedKey::Enter => 0x0D,
+        ShortcutNamedKey::Pause => 0x13,
+        ShortcutNamedKey::Escape => 0x1B,
+        ShortcutNamedKey::PageUp => 0x21,
+        ShortcutNamedKey::PageDown => 0x22,
+        ShortcutNamedKey::End => 0x23,
+        ShortcutNamedKey::Home => 0x24,
+        ShortcutNamedKey::ArrowLeft => 0x25,
+        ShortcutNamedKey::ArrowUp => 0x26,
+        ShortcutNamedKey::ArrowRight => 0x27,
+        ShortcutNamedKey::ArrowDown => 0x28,
+        ShortcutNamedKey::Select => 0x29,
+        ShortcutNamedKey::Execute => 0x2B,
+        ShortcutNamedKey::PrintScreen => 0x2C,
+        ShortcutNamedKey::Insert => 0x2D,
+        ShortcutNamedKey::Delete => 0x2E,
+        ShortcutNamedKey::Help => 0x2F,
+        ShortcutNamedKey::ContextMenu => 0x5D,
+        ShortcutNamedKey::F1 => 0x70,
+        ShortcutNamedKey::F2 => 0x71,
+        ShortcutNamedKey::F3 => 0x72,
+        ShortcutNamedKey::F4 => 0x73,
+        ShortcutNamedKey::F5 => 0x74,
+        ShortcutNamedKey::F6 => 0x75,
+        ShortcutNamedKey::F7 => 0x76,
+        ShortcutNamedKey::F8 => 0x77,
+        ShortcutNamedKey::F9 => 0x78,
+        ShortcutNamedKey::F10 => 0x79,
+        ShortcutNamedKey::F11 => 0x7A,
+        ShortcutNamedKey::F12 => 0x7B,
+        ShortcutNamedKey::F13 => 0x7C,
+        ShortcutNamedKey::F14 => 0x7D,
+        ShortcutNamedKey::F15 => 0x7E,
+        ShortcutNamedKey::F16 => 0x7F,
+        ShortcutNamedKey::F17 => 0x80,
+        ShortcutNamedKey::F18 => 0x81,
+        ShortcutNamedKey::F19 => 0x82,
+        ShortcutNamedKey::F20 => 0x83,
+        ShortcutNamedKey::F21 => 0x84,
+        ShortcutNamedKey::F22 => 0x85,
+        ShortcutNamedKey::F23 => 0x86,
+        ShortcutNamedKey::F24 => 0x87,
     };
     VirtualKey(code)
 }
@@ -466,11 +512,11 @@ fn named_virtual_key(named: NamedKey) -> VirtualKey {
 /// When the active keyboard layout cannot type the character at all, or the
 /// shortcut is on a named key Windows menus cannot arm.
 fn accelerator_chord(shortcut: &Shortcut) -> Option<(VirtualKey, VirtualKeyModifiers)> {
-    let virtual_key = match &shortcut.key {
+    let virtual_key = match shortcut.key() {
         ShortcutKey::Named(named) => named_virtual_key(*named),
         ShortcutKey::Character(character) => character_virtual_key(*character)?,
     };
-    let modifiers = shortcut.modifiers;
+    let modifiers = shortcut.modifiers();
     let mut chord = VirtualKeyModifiers::None.0;
     if modifiers.control() || modifiers.command() {
         chord |= VirtualKeyModifiers::Control.0;
@@ -514,13 +560,13 @@ fn character_virtual_key(character: char) -> Option<VirtualKey> {
 /// time the list changes. `target` is captured weakly — the guard lives on
 /// `owner`'s attachment bag, which can outlive `target` — so a dead target
 /// simply stops being rebuilt.
-fn watch_items<T: Interface + 'static>(
-    items: &Computed<Vec<ResolvedMenuItem>>,
+fn watch_items<T: Interface + 'static, S: 'static>(
+    items: &Computed<Vec<ResolvedMenuItem<S>>>,
     target: &T,
     owner: &UIElement,
     env: &Environment,
     ui: &UiThread,
-    rebuild: impl Fn(&T, &[ResolvedMenuItem], &Environment, &UiThread) + 'static,
+    rebuild: impl Fn(&T, &[ResolvedMenuItem<S>], &Environment, &UiThread) + 'static,
 ) {
     let weak = target.downgrade().expect("menu target supports weak refs");
     let env_for_watch = env.clone();
@@ -543,8 +589,8 @@ fn watch_items<T: Interface + 'static>(
 
 /// The app's menu bar: a `MenuBar` of one `MenuBarItem` per top-level menu,
 /// rebuilt when the menus change and collapsed while there are none.
-pub(crate) fn build_menu_bar(
-    menus: &Computed<Vec<ResolvedMenuItem>>,
+pub(crate) fn build_menu_bar<S: 'static>(
+    menus: &Computed<Vec<ResolvedMenuItem<S>>>,
     env: &Environment,
     ui: &UiThread,
 ) -> UIElement {
@@ -557,7 +603,12 @@ pub(crate) fn build_menu_bar(
 }
 
 /// Replaces a `MenuBar`'s menus with freshly built ones.
-fn rebuild_menu_bar(bar: &MenuBar, menus: &[ResolvedMenuItem], env: &Environment, ui: &UiThread) {
+fn rebuild_menu_bar<S: 'static>(
+    bar: &MenuBar,
+    menus: &[ResolvedMenuItem<S>],
+    env: &Environment,
+    ui: &UiThread,
+) {
     let entries = crate::util::vector::<_, MenuBarItem>(&bar.Items().expect("MenuBar::Items"));
     entries.Clear().expect("IVector::Clear");
     for menu in menus {
@@ -580,23 +631,27 @@ fn rebuild_menu_bar(bar: &MenuBar, menus: &[ResolvedMenuItem], env: &Environment
 
 /// One top-level menu of the bar. A nested menu's items can change without
 /// the bar's list re-emitting, so its rows rebuild on their own.
-fn build_menu_bar_item(menu: &ResolvedNestedMenu, env: &Environment, ui: &UiThread) -> MenuBarItem {
+fn build_menu_bar_item<S: 'static>(
+    menu: &ResolvedNestedMenu<S>,
+    env: &Environment,
+    ui: &UiThread,
+) -> MenuBarItem {
     let entry = MenuBarItem::new().expect("MenuBarItem::new");
-    let title = menu.label.content.snapshot().to_plain().to_string();
+    let title = menu.label().content().snapshot().to_plain().to_string();
     entry
         .SetTitle(title.as_str())
         .expect("MenuBarItem::SetTitle");
-    fill_menu_bar_item(&entry, &menu.items.snapshot(), env, ui);
+    fill_menu_bar_item(&entry, &menu.items().snapshot(), env, ui);
 
     let element: UIElement = entry.cast().expect("MenuBarItem is a UIElement");
-    watch_items(&menu.items, &entry, &element, env, ui, fill_menu_bar_item);
+    watch_items(menu.items(), &entry, &element, env, ui, fill_menu_bar_item);
     entry
 }
 
 /// Replaces a `MenuBarItem`'s rows with freshly built entries.
-fn fill_menu_bar_item(
+fn fill_menu_bar_item<S: 'static>(
     entry: &MenuBarItem,
-    items: &[ResolvedMenuItem],
+    items: &[ResolvedMenuItem<S>],
     env: &Environment,
     ui: &UiThread,
 ) {
@@ -607,7 +662,7 @@ fn fill_menu_bar_item(
 
 #[cfg(test)]
 mod tests {
-    use waterui_controls::menu::{NamedKey, Shortcut};
+    use waterui_controls::menu::{Shortcut, ShortcutNamedKey};
 
     use super::accelerator_chord;
     use crate::bindings::{VirtualKey, VirtualKeyModifiers};
@@ -638,27 +693,21 @@ mod tests {
     #[test]
     fn named_keys_arm_their_virtual_key_and_show_their_hint() {
         assert_eq!(
-            accelerator_chord(&Shortcut::new(NamedKey::Delete).command()),
+            accelerator_chord(&Shortcut::new(ShortcutNamedKey::Delete).command()),
             Some((VirtualKey(0x2E), VirtualKeyModifiers::Control))
         );
         assert_eq!(
-            accelerator_chord(&Shortcut::new(NamedKey::F5)),
+            accelerator_chord(&Shortcut::new(ShortcutNamedKey::F5)),
             Some((VirtualKey(0x74), VirtualKeyModifiers::None))
         );
         assert_eq!(
-            Shortcut::new(NamedKey::Delete)
+            Shortcut::new(ShortcutNamedKey::Delete)
                 .command()
                 .shift()
                 .to_string(),
             "Ctrl+Shift+Del"
         );
-        assert_eq!(Shortcut::new(NamedKey::F5).to_string(), "F5");
-    }
-
-    #[test]
-    #[should_panic(expected = "has no Windows virtual key")]
-    fn named_keys_without_a_virtual_key_panic() {
-        accelerator_chord(&Shortcut::new(NamedKey::AudioVolumeUp));
+        assert_eq!(Shortcut::new(ShortcutNamedKey::F5).to_string(), "F5");
     }
 
     /// `!` is Shift+1 on the US layout the CI runners use.

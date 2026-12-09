@@ -22,12 +22,13 @@ fn run() {
 
     let state = binding(WindowState::Normal);
     let closer = state.clone();
-    let window = Window::new("waterui-winui smoke", state, move || {
+    let window = Window::new("waterui-winui smoke", move || {
         let closer = closer.clone();
         text("WaterUI on WinUI — smoke test").on_appear(move || {
             closer.set(WindowState::Closed);
         })
-    });
-    waterui_winui::run_app(move || App::new_with_windows([window], Environment::new()))
+    })
+    .state(&state);
+    waterui_winui::run_app(move || App::new(Environment::new()).window(window))
         .expect("WinUI smoke run failed");
 }

@@ -219,6 +219,7 @@
 // unnecessary. The named `deny`/`warn` lints above are the crate's own and
 // still apply.
 #![allow(clippy::all)]
+#![allow(dead_code)]
 #![allow(unused_unsafe)]
 #![cfg_attr(not(feature = "std"), no_std)]
 

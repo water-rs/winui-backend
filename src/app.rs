@@ -6,12 +6,15 @@ use std::rc::Rc;
 use executor_core::{LocalExecutor, Task};
 use nami::Computed;
 use waterui::app::{
-    App, AppParts, LastWindowPolicy, Termination, TerminationHandle, TerminationHost,
-    TerminationKind,
+    App, AppMenuBar, LastWindowPolicy, Termination, TerminationHandle, TerminationHost,
+    TerminationKind, WindowSink, Windows,
 };
-use waterui::window::{Window as WaterUiWindow, WindowManager};
+use waterui::window::{Window as WaterUiWindow, WindowChannel, WindowToolbar};
+use waterui_controls::label::SemanticLabel;
 use waterui_controls::menu::{Menu, ResolvedMenuItem, resolve_menu_bar_items};
+use waterui_controls::slot::NoopSlot;
 use waterui_core::Environment;
+use waterui_core::handler::ViewBuilder;
 use windows_core::Interface;
 
 use crate::app_shim::{create_application, install_xaml_controls_resources};
@@ -21,7 +24,7 @@ use crate::bootstrap::{bootstrap_runtime, initialize_ui_thread};
 use crate::executor::{DeferredDispatcherExecutor, DispatcherQueueExecutor, UiThread};
 use crate::renderer::WinUiRenderer;
 use crate::session_end::{SessionEnd, SessionEndState, install_console_interrupt};
-use crate::window::open_window;
+use crate::window::{RootWindow, open_window, root_window};
 
 /// Counts open windows so the last `Closed` can file a `Required`
 /// termination — the `winit` runner's `exit_if_last_window_closed` idiom.
@@ -141,26 +144,102 @@ fn wire_termination(
     Some(SessionEnd::new(handle, session_end))
 }
 
-/// Opens the app's windows — the launch windows and every one
-/// [`WindowManager::show`] files later — through one path, so each gets the
-/// menu bar, the session-end subclass and the termination accounting.
+type ChannelConnector = Box<dyn FnOnce(Rc<dyn Fn(RootWindow)>)>;
+
+enum ChannelTarget {
+    Pending(Vec<RootWindow>),
+    Connected(Rc<dyn Fn(RootWindow)>),
+}
+
+struct RootWindows {
+    initial: Vec<RootWindow>,
+    channels: Vec<ChannelConnector>,
+}
+
+impl RootWindows {
+    fn collect(windows: impl Windows, env: &Environment) -> Self {
+        let mut sink = RootWindowSink {
+            initial: Vec::with_capacity(windows.len()),
+            channels: Vec::new(),
+            env,
+        };
+        windows.for_each(&mut sink);
+        Self {
+            initial: sink.initial,
+            channels: sink.channels,
+        }
+    }
+
+    fn connect_channels(channels: Vec<ChannelConnector>, opener: &Rc<dyn Fn(RootWindow)>) {
+        for connect in channels {
+            connect(Rc::clone(opener));
+        }
+    }
+}
+
+struct RootWindowSink<'a> {
+    initial: Vec<RootWindow>,
+    channels: Vec<ChannelConnector>,
+    env: &'a Environment,
+}
+
+impl WindowSink for RootWindowSink<'_> {
+    fn window<C: ViewBuilder, T: WindowToolbar>(&mut self, window: WaterUiWindow<C, T>) {
+        self.initial.push(root_window(window, self.env));
+    }
+
+    fn channel<C: ViewBuilder, T: WindowToolbar>(&mut self, channel: WindowChannel<C, T>) {
+        let target = Rc::new(RefCell::new(ChannelTarget::Pending(Vec::new())));
+        let receiver_target = Rc::clone(&target);
+        let channel_env = self.env.clone();
+        let queued = channel.connect(move |window| {
+            let root = root_window(window, &channel_env);
+            let opener = match &mut *receiver_target.borrow_mut() {
+                ChannelTarget::Pending(pending) => {
+                    pending.push(root);
+                    return;
+                }
+                ChannelTarget::Connected(opener) => Rc::clone(opener),
+            };
+            opener(root);
+        });
+        self.initial.extend(
+            queued
+                .into_iter()
+                .map(|window| root_window(window, self.env)),
+        );
+        self.channels.push(Box::new(move |opener| {
+            let pending = match &mut *target.borrow_mut() {
+                ChannelTarget::Pending(pending) => core::mem::take(pending),
+                ChannelTarget::Connected(_) => Vec::new(),
+            };
+            *target.borrow_mut() = ChannelTarget::Connected(Rc::clone(&opener));
+            for window in pending {
+                opener(window);
+            }
+        }));
+    }
+}
+
+/// Opens the app's windows — the launch windows and every one filed through a
+/// [`WindowChannel`] later — through one path, so each gets the menu bar, the
+/// session-end subclass and the termination accounting.
 struct AppWindows {
-    /// The environment carrying the `WindowManager`, and the menu bar
-    /// resolved on it; set once by [`AppWindows::install`].
-    context: OnceCell<(Environment, Computed<Vec<ResolvedMenuItem>>)>,
+    /// The application environment and the menu bar resolved on it; set once
+    /// by [`AppWindows::install`].
+    context: OnceCell<(Environment, Computed<Vec<ResolvedMenuItem<NoopSlot>>>)>,
     renderer: RefCell<WinUiRenderer>,
     ui: UiThread,
     session_end: SessionEnd,
 }
 
 impl AppWindows {
-    /// Installs the `WindowManager` into `env`, then resolves the menu bar
-    /// on the environment that carries it, so menu commands see it too.
+    /// Resolves the menu bar on `env` and prepares window opening.
     fn install(
-        env: &mut Environment,
+        env: &Environment,
         renderer: WinUiRenderer,
         session_end: SessionEnd,
-        menu_bar: &Computed<Vec<Menu>>,
+        menu_bar: Option<&Computed<Vec<Menu<SemanticLabel>>>>,
     ) -> Rc<Self> {
         let windows = Rc::new(Self {
             context: OnceCell::new(),
@@ -168,13 +247,10 @@ impl AppWindows {
             renderer: RefCell::new(renderer),
             session_end,
         });
-        // The environment every window renders with holds the manager, and
-        // the manager holds the windows: both live for the whole run.
-        env.insert(WindowManager::new({
-            let windows = Rc::clone(&windows);
-            move |window| windows.show(window)
-        }));
-        let menu_bar = resolve_menu_bar_items(menu_bar, env);
+        let menu_bar = menu_bar.map_or_else(
+            || Computed::constant(Vec::new()),
+            |declared| resolve_menu_bar_items::<_, NoopSlot>(declared, env),
+        );
         windows
             .context
             .set((env.clone(), menu_bar))
@@ -186,7 +262,7 @@ impl AppWindows {
     /// Opens a window; its `Closed` handler owns it through a cell and
     /// drops the tree once the native window is gone (see
     /// [`crate::window::open_window`]).
-    fn open(&self, desc: WaterUiWindow) {
+    fn open(&self, desc: RootWindow) {
         let (env, menu_bar) = self
             .context
             .get()
@@ -201,14 +277,14 @@ impl AppWindows {
         .expect("failed to open WaterUI window");
     }
 
-    /// `WindowManager::show`: the window counts as open at once, so the last
-    /// open window closing before it mounts does not end the run, and it
-    /// mounts from the dispatcher, outside the view code that called `show`.
-    fn show(self: &Rc<Self>, desc: WaterUiWindow) {
+    /// Runtime `WindowChannel` opener: the window counts as open at once, so
+    /// the last open window closing before it mounts does not end the run, and
+    /// it mounts from the dispatcher, outside the view code that called `show`.
+    fn show(self: &Rc<Self>, desc: RootWindow) {
         let (env, _) = self
             .context
             .get()
-            .expect("WindowManager::show ran before AppWindows::install finished");
+            .expect("WindowChannel opener ran before AppWindows::install finished");
         if let Some(termination) = env.get::<WindowTermination>() {
             termination.opened();
         }
@@ -250,7 +326,9 @@ impl AppWindows {
     clippy::too_many_lines,
     reason = "the run is one linear sequence — bootstrap, executor install, the Start callback, exception surface, GPU, theme, termination, then opening every window — kept flat like the other runners"
 )]
-pub fn run_app(make_app: impl FnOnce() -> App) -> windows_core::Result<()> {
+pub fn run_app<W: Windows, M: AppMenuBar>(
+    make_app: impl FnOnce() -> App<W, M>,
+) -> windows_core::Result<()> {
     // Diagnostics land on stderr so harnesses capture them; `try_init` never
     // overrides a consumer-installed subscriber.
     let _ = tracing_subscriber::fmt()
@@ -280,14 +358,12 @@ pub fn run_app(make_app: impl FnOnce() -> App) -> windows_core::Result<()> {
         ),
     );
 
-    let AppParts {
-        windows,
-        env,
-        last_window,
-        termination,
-        menu_bar,
-        ..
-    } = make_app().into_parts();
+    let (windows, parts) = make_app().into_parts().take_windows();
+    let (menu_bar, mut parts) = parts.take_menu_bar();
+    let last_window = parts.last_window();
+    let env = parts.take_env();
+    let termination = parts.take_termination();
+    let menu_bar = menu_bar.into_declared();
     let windows = RefCell::new(Some(windows));
     let env = RefCell::new(Some(env));
     let termination = RefCell::new(Some(termination));
@@ -346,10 +422,9 @@ pub fn run_app(make_app: impl FnOnce() -> App) -> windows_core::Result<()> {
                 let renderer = WinUiRenderer::new(UiThread::for_current_thread()?);
                 let executor = renderer.executor().clone();
 
-                // GPU-backed content (`GpuContentView`, `FilteredView`) shares
+                // GPU-backed content (`GpuContentLeaf`, `FilteredView`) shares
                 // one device, created on the dispatcher and installed into the
                 // environment before any window content is rendered.
-                let pending = Rc::new(RefCell::new(windows));
                 let handle_slot = handle_slot.clone();
                 let task_executor = executor.clone();
                 executor
@@ -368,11 +443,12 @@ pub fn run_app(make_app: impl FnOnce() -> App) -> windows_core::Result<()> {
                         // Theme tokens (fonts, palette, color scheme) must exist
                         // before any view resolves.
                         crate::theme::install(&mut env).expect("WinUI theme installation failed");
+                        let collected = RootWindows::collect(windows, &env);
                         // The `Termination` machine starts on the fully assembled
                         // environment so its hooks' extractors see theme and GPU
                         // state, and installs `Quit` before any window or menu
                         // can file through it.
-                        let window_count = pending.borrow().len();
+                        let window_count = collected.initial.len();
                         let Some(session_end) = wire_termination(
                             &mut env,
                             termination,
@@ -384,11 +460,15 @@ pub fn run_app(make_app: impl FnOnce() -> App) -> windows_core::Result<()> {
                         ) else {
                             return;
                         };
-                        let windows =
-                            AppWindows::install(&mut env, renderer, session_end, &menu_bar);
-                        let launch = pending.borrow_mut().drain(..).collect::<Vec<_>>();
-                        for desc in launch {
-                            windows.open(desc);
+                        let app_windows =
+                            AppWindows::install(&env, renderer, session_end, menu_bar.as_ref());
+                        let opener: Rc<dyn Fn(RootWindow)> = {
+                            let app_windows = Rc::clone(&app_windows);
+                            Rc::new(move |desc| app_windows.show(desc))
+                        };
+                        RootWindows::connect_channels(collected.channels, &opener);
+                        for desc in collected.initial {
+                            app_windows.open(desc);
                         }
                     })
                     .detach();
