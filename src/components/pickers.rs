@@ -101,11 +101,9 @@ pub(crate) fn render_picker<C: ChildView<WinUiRenderer>>(
     let stretch_axis = config.stretch_axis();
     let ids: Rc<RefCell<Vec<Id>>> = Rc::new(RefCell::new(Vec::new()));
     let element = match config.style() {
-        PickerStyle::Radio => render_radio_buttons(&config, &ids, env, renderer),
-        PickerStyle::Segmented => render_selector_bar(&config, &ids, env, renderer),
-        PickerStyle::Automatic | PickerStyle::Menu => {
-            render_combo_box(&config, &ids, env, renderer)
-        }
+        PickerStyle::Radio => render_radio_buttons(config, &ids, env, renderer),
+        PickerStyle::Segmented => render_selector_bar(config, &ids, env, renderer),
+        PickerStyle::Automatic | PickerStyle::Menu => render_combo_box(config, &ids, env, renderer),
         other => panic!("unsupported PickerStyle for the WinUI backend: {other:?}"),
     };
 
