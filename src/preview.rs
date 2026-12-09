@@ -20,7 +20,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::future::{Future, poll_fn};
+use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, mpsc};
 use std::task::Poll;
@@ -651,14 +651,18 @@ impl MountedUiState {
         let queue = self.queue.clone();
         let container = self.container.clone();
         self.ledger
-            .wait(deadline, sleep_on_dispatcher(&queue, deadline), move || {
-                let queue = queue.clone();
-                let container = container.clone();
-                async move {
-                    let _ = container.UpdateLayout();
-                    wait_compositor_frames(2, &queue).await;
-                }
-            })
+            .wait(
+                deadline,
+                sleep_on_dispatcher(&self.queue, deadline),
+                move || {
+                    let queue = queue.clone();
+                    let container = container.clone();
+                    async move {
+                        let _ = container.UpdateLayout();
+                        wait_compositor_frames(2, &queue).await;
+                    }
+                },
+            )
             .await
     }
 

@@ -69,9 +69,8 @@ impl waterui_capture::ViewRenderer for UnsupportedOffscreen {
         _view: V,
         _env: &Environment,
         _request: waterui_capture::RenderRequest,
-    ) -> impl core::future::Future<
-        Output = Result<waterui_capture::RenderResult, waterui_capture::RenderError>,
-    > {
+    ) -> impl Future<Output = Result<waterui_capture::RenderResult, waterui_capture::RenderError>>
+    {
         core::future::ready(Err(waterui_capture::RenderError::Host(
             "offscreen view capture is not supported by waterui-winui".to_owned(),
         )))
