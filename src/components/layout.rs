@@ -208,8 +208,8 @@ fn install_offset_reporting(viewer: &ScrollViewer, offset: &Binding<Point>) {
         .expect("ScrollViewer::ViewChanged");
 
     let element: FrameworkElement = viewer.cast().expect("ScrollViewer is a FrameworkElement");
-    crate::util::store_event_revoker(&element, changing);
-    crate::util::store_event_revoker(&element, changed);
+    store_event_revoker(&element, changing);
+    store_event_revoker(&element, changed);
 }
 
 #[allow(
@@ -482,8 +482,8 @@ pub(crate) fn render_resizable_split<C: ChildView<WinUiRenderer>>(
     let (orientation, divider_style, dividers, panes) = config.into_parts();
     let pane_count = panes.len();
     if pane_count == 0 {
-        let panel = crate::layout::empty_panel().expect("empty panel");
-        return WinUiNode::new(panel.cast().expect("Grid is a UIElement"), stretch_axis);
+        let empty = crate::layout::empty_panel().expect("empty panel");
+        return WinUiNode::new(empty.cast().expect("Grid is a UIElement"), stretch_axis);
     }
 
     let divider_thickness = match divider_style {
