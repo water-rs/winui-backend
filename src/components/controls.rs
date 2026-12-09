@@ -533,6 +533,7 @@ pub(crate) fn render_secure_field<C: ChildView<WinUiRenderer>>(
     clippy::cast_precision_loss,
     reason = "WinUI NumberBox represents stepper values as f64"
 )]
+#[allow(clippy::too_many_lines)]
 pub(crate) fn render_stepper<C: ChildView<WinUiRenderer>>(
     config: StepperConfig<C>,
     env: &Environment,

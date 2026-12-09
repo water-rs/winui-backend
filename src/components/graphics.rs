@@ -23,7 +23,11 @@ fn color_swatch() -> Border {
 
 /// Fills a `Border` with the resolved color, re-resolving on theme or signal
 /// change.
-pub(crate) fn render_color(color: Color, env: &Environment, renderer: &WinUiRenderer) -> WinUiNode {
+pub(crate) fn render_color(
+    color: &Color,
+    env: &Environment,
+    renderer: &WinUiRenderer,
+) -> WinUiNode {
     let stretch_axis = color.stretch_axis();
     let resolved = color.resolve(env);
     let swatch = color_swatch();
@@ -58,7 +62,7 @@ pub(crate) fn render_color(color: Color, env: &Environment, renderer: &WinUiRend
 /// Sweep and mesh gradients have no `WinUI` brush realization; they panic
 /// rather than silently degrading.
 pub(crate) fn render_gradient(
-    gradient: Gradient,
+    gradient: &Gradient,
     env: &Environment,
     renderer: &WinUiRenderer,
 ) -> WinUiNode {
@@ -350,7 +354,7 @@ fn append_gradient_stops<C: Interface>(stops: &C, gradient_stops: &[ColorStop]) 
 
 /// Renders a `Path` from the resolved shape's command list.
 pub(crate) fn render_shape(
-    shape: ResolvedShape,
+    shape: &ResolvedShape,
     _env: &Environment,
     renderer: &WinUiRenderer,
 ) -> WinUiNode {

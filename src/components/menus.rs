@@ -27,7 +27,7 @@ use crate::window::OwnerWindow;
 
 /// Renders a `DropDownButton` that opens a `MenuFlyout` of resolved items.
 pub(crate) fn render_menu<C: ChildView<WinUiRenderer>>(
-    menu: ResolvedMenu<C>,
+    menu: &ResolvedMenu<C>,
     env: &Environment,
     renderer: &mut WinUiRenderer,
 ) -> WinUiNode {
@@ -370,7 +370,7 @@ fn close_window_command(env: &Environment) -> ResolvedCommand<NoopSlot> {
     let closable = owner.closable();
     let mut command =
         MenuItem::close_window_command::<NoopSlot, _>(env, CloseWindowChord::of(env), move || {
-            owner.close()
+            owner.close();
         });
     if !closable {
         command.set_disabled(Computed::constant(true));

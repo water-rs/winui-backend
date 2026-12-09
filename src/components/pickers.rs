@@ -94,7 +94,7 @@ fn item_element(item: &PickerItem<Id>, env: &Environment) -> TextBlock {
 /// Renders the picker as `ComboBox` (menu/automatic), `RadioButtons` (radio),
 /// or `SelectorBar` (segmented).
 pub(crate) fn render_picker<C: ChildView<WinUiRenderer>>(
-    config: PickerConfig<C>,
+    config: &PickerConfig<C>,
     env: &Environment,
     renderer: &WinUiRenderer,
 ) -> WinUiNode {
@@ -454,7 +454,7 @@ fn render_selector_bar<C>(
 /// includes a time component.
 #[allow(clippy::too_many_lines)] // flat registration/wiring code
 pub(crate) fn render_date_picker<C: ChildView<WinUiRenderer>>(
-    config: DatePickerConfig<C>,
+    config: &DatePickerConfig<C>,
     env: &Environment,
     renderer: &mut WinUiRenderer,
 ) -> WinUiNode {
@@ -630,8 +630,9 @@ pub(crate) fn render_date_picker<C: ChildView<WinUiRenderer>>(
 }
 
 /// Renders a multi-select `CalendarView`.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn render_multi_date_picker<C: ChildView<WinUiRenderer>>(
-    config: MultiDatePickerConfig<C>,
+    config: &MultiDatePickerConfig<C>,
     env: &Environment,
     renderer: &mut WinUiRenderer,
 ) -> WinUiNode {
@@ -753,7 +754,7 @@ pub(crate) fn render_multi_date_picker<C: ChildView<WinUiRenderer>>(
 /// Renders a `DropDownButton` whose flyout hosts a `ColorPicker`.
 #[allow(clippy::too_many_lines)] // flat registration/wiring code
 pub(crate) fn render_color_picker<C: ChildView<WinUiRenderer>>(
-    config: ColorPickerConfig<C>,
+    config: &ColorPickerConfig<C>,
     env: &Environment,
     renderer: &mut WinUiRenderer,
 ) -> WinUiNode {

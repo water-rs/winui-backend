@@ -23,7 +23,7 @@ use crate::util::{framework, materialize_views, render_subviews, store_watcher_g
 
 /// Renders an invisible spacer element that claims space through `StretchAxis`.
 pub(crate) fn render_spacer(
-    spacer: Spacer,
+    spacer: &Spacer,
     _env: &Environment,
     _renderer: &WinUiRenderer,
 ) -> WinUiNode {
@@ -67,7 +67,7 @@ pub(crate) fn render_lazy_container<C: ChildView<WinUiRenderer>>(
     WinUiNode::new(panel.cast().expect("Panel is a UIElement"), stretch_axis)
 }
 
-/// Renders a hairline separator as a 1-px `Border` using the WinUI theme's
+/// Renders a hairline separator as a 1-px `Border` using the `WinUI` theme's
 /// divider brush.
 pub(crate) fn render_divider(
     divider: Divider,

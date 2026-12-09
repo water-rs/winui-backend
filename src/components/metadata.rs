@@ -224,7 +224,7 @@ fn apply_drop_shadow(element: &UIElement, shadow: &Shadow, env: &Environment) {
     };
     apply_offset();
 
-    let (initial_x, offset_x_guard) = subscribe_then_get(shadow.offset_x(), {
+    let (initial_x, horizontal_offset_guard) = subscribe_then_get(shadow.offset_x(), {
         let offset_state = Rc::clone(&offset_state);
         let apply_offset = apply_offset.clone();
         move |ctx| {
@@ -233,7 +233,7 @@ fn apply_drop_shadow(element: &UIElement, shadow: &Shadow, env: &Environment) {
         }
     });
     offset_state.borrow_mut().0 = initial_x;
-    let (initial_y, offset_y_guard) = subscribe_then_get(shadow.offset_y(), {
+    let (initial_y, vertical_offset_guard) = subscribe_then_get(shadow.offset_y(), {
         let offset_state = Rc::clone(&offset_state);
         let apply_offset = apply_offset.clone();
         move |ctx| {
@@ -297,7 +297,12 @@ fn apply_drop_shadow(element: &UIElement, shadow: &Shadow, env: &Environment) {
         .expect("DropShadow::SetColor");
     store_watcher_guards(
         &framework(element),
-        [color_guard, offset_x_guard, offset_y_guard, radius_guard],
+        [
+            color_guard,
+            horizontal_offset_guard,
+            vertical_offset_guard,
+            radius_guard,
+        ],
     );
 }
 

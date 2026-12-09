@@ -440,6 +440,7 @@ pub(crate) fn render_navigation_stack<C: ChildView<WinUiRenderer>>(
 
 /// Renders a `WinUI` `NavigationView` with the sidebar as pane content and the
 /// detail column swapped by the primary selection.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn render_navigation_split<C: ChildView<WinUiRenderer>>(
     split: NavigationSplitLayout<C>,
     env: &Environment,

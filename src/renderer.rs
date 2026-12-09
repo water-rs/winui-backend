@@ -158,7 +158,10 @@ impl NativeBackend for WinUiRenderer {
     #[cfg(waterui_feature = "capture")]
     type Offscreen = UnsupportedOffscreen;
 
-    fn with_family<R>(&mut self, f: impl for<'a> FnOnce(&mut Self) -> R) -> R {
+    fn with_family<R>(
+        &mut self,
+        f: impl for<'a> FnOnce(&mut <Self::Family as NativeBackendFamily>::Backend<'a>) -> R,
+    ) -> R {
         f(self)
     }
 
@@ -206,11 +209,11 @@ impl NativeBackend for WinUiRenderer {
     }
 
     fn color(&mut self, native: Color, env: &Environment, (): ()) -> WinUiNode {
-        components::graphics::render_color(native, env, self)
+        components::graphics::render_color(&native, env, self)
     }
 
     fn spacer(&mut self, native: Spacer, env: &Environment, (): ()) -> WinUiNode {
-        components::layout::render_spacer(native, env, self)
+        components::layout::render_spacer(&native, env, self)
     }
 
     fn divider(&mut self, native: Divider, env: &Environment, (): ()) -> WinUiNode {
@@ -218,7 +221,7 @@ impl NativeBackend for WinUiRenderer {
     }
 
     fn shape(&mut self, native: ResolvedShape, env: &Environment, (): ()) -> WinUiNode {
-        components::graphics::render_shape(native, env, self)
+        components::graphics::render_shape(&native, env, self)
     }
 
     fn stroked_shape(
@@ -231,7 +234,7 @@ impl NativeBackend for WinUiRenderer {
     }
 
     fn gradient(&mut self, native: Gradient, env: &Environment, (): ()) -> WinUiNode {
-        components::graphics::render_gradient(native, env, self)
+        components::graphics::render_gradient(&native, env, self)
     }
 
     #[cfg(any(waterui_feature = "gpu", waterui_feature = "cpu"))]
@@ -458,7 +461,7 @@ impl NativeBackend for WinUiRenderer {
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        components::pickers::render_picker(native, env, self)
+        components::pickers::render_picker(&native, env, self)
     }
 
     #[cfg(waterui_feature = "color-picker")]
@@ -468,7 +471,7 @@ impl NativeBackend for WinUiRenderer {
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        components::pickers::render_color_picker(native, env, self)
+        components::pickers::render_color_picker(&native, env, self)
     }
 
     #[cfg(waterui_feature = "date-picker")]
@@ -478,7 +481,7 @@ impl NativeBackend for WinUiRenderer {
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        components::pickers::render_date_picker(native, env, self)
+        components::pickers::render_date_picker(&native, env, self)
     }
 
     #[cfg(waterui_feature = "multi-date-picker")]
@@ -488,7 +491,7 @@ impl NativeBackend for WinUiRenderer {
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        components::pickers::render_multi_date_picker(native, env, self)
+        components::pickers::render_multi_date_picker(&native, env, self)
     }
 
     #[cfg(waterui_feature = "calendar")]
@@ -508,7 +511,7 @@ impl NativeBackend for WinUiRenderer {
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        components::menus::render_menu(native, env, self)
+        components::menus::render_menu(&native, env, self)
     }
 
     fn scroll<C: ChildView<Self>>(
@@ -589,7 +592,7 @@ impl NativeBackend for WinUiRenderer {
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        components::collections::render_list(native, env, self)
+        components::collections::render_list(&native, env, self)
     }
 
     #[cfg(waterui_feature = "list")]

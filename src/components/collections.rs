@@ -64,8 +64,9 @@ fn index_vector(count: usize) -> windows_core::IInspectable {
 
 /// Renders a virtualizing `ItemsRepeater` inside a `ScrollViewer`; rows are
 /// realized lazily through `RowFactory`.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn render_list<C: ChildView<WinUiRenderer>>(
-    config: ListConfig<C>,
+    config: &ListConfig<C>,
     env: &Environment,
     renderer: &WinUiRenderer,
 ) -> WinUiNode {
@@ -309,6 +310,7 @@ fn tab_header<C: ChildView<WinUiRenderer>>(
     panel.cast().expect("StackPanel is a UIElement")
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_tab_view<C: ChildView<WinUiRenderer>>(
     layout: TabsLayout<C>,
     env: &Environment,
