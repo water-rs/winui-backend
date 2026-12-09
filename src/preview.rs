@@ -202,7 +202,7 @@ impl OffscreenMount for WinUiOffscreenRenderer {
             &self.ui,
             self.application.clone(),
             self.color_scheme,
-            content,
+            &content,
             env,
             request,
         )?;
@@ -589,7 +589,7 @@ impl MountedUiState {
         ui: &UiThread,
         application: Option<Application>,
         color_scheme: Option<PreviewColorScheme>,
-        content: impl ViewBuilder,
+        content: &impl ViewBuilder,
         env: &Environment,
         request: MountRequest,
     ) -> Result<Self, RenderError> {
@@ -1133,7 +1133,12 @@ unsafe fn decode_bgra_to_rgba(data: *const u8, row_pitch: u32, width: u32, heigh
         let src_row =
             unsafe { std::slice::from_raw_parts(data.add(y * row_pitch_usize), row_bytes) };
         let dst_row = &mut out[y * row_bytes..(y + 1) * row_bytes];
-        for (src, dst) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+        for (src, dst) in src_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+        {
             dst[0] = src[2];
             dst[1] = src[1];
             dst[2] = src[0];
@@ -1166,7 +1171,12 @@ unsafe fn decode_scrgb_f16_to_p3_f32(
         let src_row =
             unsafe { std::slice::from_raw_parts(data.add(y * row_pitch_usize), row_bytes) };
         let dst_row = &mut out[y * width_usize * 4..(y + 1) * width_usize * 4];
-        for (src, dst) in src_row.chunks_exact(8).zip(dst_row.chunks_exact_mut(4)) {
+        for (src, dst) in src_row
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+        {
             let r = f16_to_f32(u16::from_le_bytes([src[0], src[1]]));
             let g = f16_to_f32(u16::from_le_bytes([src[2], src[3]]));
             let b = f16_to_f32(u16::from_le_bytes([src[4], src[5]]));
