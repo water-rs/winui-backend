@@ -627,6 +627,135 @@ pub(crate) fn render_date_picker<C: ChildView<WinUiRenderer>>(
     )
 }
 
+/// Renders a single-date `CalendarView`.
+#[cfg(waterui_feature = "calendar")]
+#[allow(clippy::too_many_lines)]
+pub(crate) fn render_calendar<C: ChildView<WinUiRenderer>>(
+    config: &waterui_form::calendar::CalendarConfig<C>,
+    env: &Environment,
+    renderer: &mut WinUiRenderer,
+) -> WinUiNode {
+    let stretch_axis = config.stretch_axis();
+
+    let panel = StackPanel::new().expect("StackPanel::new");
+    panel
+        .SetOrientation(Orientation::Vertical)
+        .expect("StackPanel::SetOrientation");
+    panel.SetSpacing(6.0).expect("StackPanel::SetSpacing");
+
+    let label = config
+        .label()
+        .build()
+        .realize(renderer, env, ())
+        .into_element();
+    crate::util::children(&panel)
+        .Append(&label)
+        .expect("Append label");
+
+    let calendar = CalendarView::new().expect("CalendarView::new");
+    calendar
+        .SetSelectionMode(CalendarViewSelectionMode::Single)
+        .expect("CalendarView::SetSelectionMode");
+    let initial_range = waterui_form::calendar::sanitize_date_range(config.range().snapshot());
+    calendar
+        .SetMinDate(to_winrt_date(*initial_range.start()))
+        .expect("CalendarView::SetMinDate");
+    calendar
+        .SetMaxDate(to_winrt_date(*initial_range.end()))
+        .expect("CalendarView::SetMaxDate");
+
+    let selected: windows_collections::IVector<windows_time::DateTime> = crate::util::vector(
+        &calendar
+            .SelectedDates()
+            .expect("CalendarView::SelectedDates"),
+    );
+    let initial_date = config
+        .value()
+        .snapshot()
+        .clamp(*initial_range.start(), *initial_range.end());
+    selected
+        .Append(to_winrt_date(initial_date))
+        .expect("IVector<DateTime>::Append");
+
+    let mut guards = vec![config.watch_range_clamp()];
+    let mut revokers = Vec::new();
+
+    let queue = renderer.executor().queue().clone();
+    let weak = calendar.downgrade().expect("weak ref");
+    guards.push(config.range().watch(move |ctx| {
+        let next = waterui_form::calendar::sanitize_date_range(ctx.into_value());
+        let weak = weak.clone();
+        let queue = queue.clone();
+        enqueue_on_ui_thread(&queue, move || {
+            if let Some(calendar) = weak.upgrade() {
+                calendar
+                    .SetMinDate(to_winrt_date(*next.start()))
+                    .expect("CalendarView::SetMinDate");
+                calendar
+                    .SetMaxDate(to_winrt_date(*next.end()))
+                    .expect("CalendarView::SetMaxDate");
+            }
+        });
+    }));
+
+    let value = config.value().clone();
+    let visible_month = config.visible_month().clone();
+    revokers.push(
+        calendar
+            .SelectedDatesChanged(move |_sender, _args| {
+                if selected.Size().expect("IVector::Size") > 0 {
+                    let date = from_winrt_date(selected.GetAt(0).expect("IVector::GetAt"));
+                    if value.snapshot() != date {
+                        value.set(date);
+                    }
+                    if visible_month.snapshot() != date {
+                        visible_month.set(date);
+                    }
+                }
+            })
+            .expect("CalendarView::SelectedDatesChanged"),
+    );
+
+    let queue = renderer.executor().queue().clone();
+    let weak = calendar.downgrade().expect("weak ref");
+    guards.push(
+        subscribe_then_get(config.value(), move |ctx| {
+            let date = ctx.into_value();
+            let weak = weak.clone();
+            let queue = queue.clone();
+            enqueue_on_ui_thread(&queue, move || {
+                if let Some(calendar) = weak.upgrade() {
+                    let selected: windows_collections::IVector<windows_time::DateTime> =
+                        crate::util::vector(&calendar.SelectedDates().expect("SelectedDates"));
+                    let already_selected = selected.Size().expect("IVector::Size") == 1
+                        && from_winrt_date(selected.GetAt(0).expect("IVector::GetAt")) == date;
+                    if !already_selected {
+                        selected.Clear().expect("IVector::Clear");
+                        selected
+                            .Append(to_winrt_date(date))
+                            .expect("IVector::Append");
+                    }
+                }
+            });
+        })
+        .1,
+    );
+
+    crate::util::children(&panel)
+        .Append(&calendar.cast::<UIElement>().expect("UIElement"))
+        .expect("Append calendar");
+
+    let element = framework(&panel.cast().expect("UIElement"));
+    store_watcher_guards(&element, guards);
+    for revoker in revokers {
+        store_event_revoker(&element, revoker);
+    }
+    WinUiNode::new(
+        panel.cast().expect("StackPanel is a UIElement"),
+        stretch_axis,
+    )
+}
+
 /// Renders a multi-select `CalendarView`.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn render_multi_date_picker<C: ChildView<WinUiRenderer>>(

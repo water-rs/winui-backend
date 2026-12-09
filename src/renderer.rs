@@ -69,9 +69,8 @@ impl waterui_capture::ViewRenderer for UnsupportedOffscreen {
         _view: V,
         _env: &Environment,
         _request: waterui_capture::RenderRequest,
-    ) -> impl core::future::Future<
-        Output = Result<waterui_capture::RenderResult, waterui_capture::RenderError>,
-    > {
+    ) -> impl Future<Output = Result<waterui_capture::RenderResult, waterui_capture::RenderError>>
+    {
         core::future::ready(Err(waterui_capture::RenderError::Host(
             "offscreen view capture is not supported by waterui-winui".to_owned(),
         )))
@@ -361,11 +360,11 @@ impl NativeBackend for WinUiRenderer {
     #[cfg(waterui_feature = "link")]
     fn link<C: ChildView<Self>>(
         &mut self,
-        _native: waterui_controls::link::LinkConfig<C>,
+        native: waterui_controls::link::LinkConfig<C>,
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        self.unprovided_leaf("waterui_controls::link::LinkConfig", env)
+        components::controls::render_link(native, env, self)
     }
 
     fn badge<C: ChildView<Self>>(
@@ -497,11 +496,11 @@ impl NativeBackend for WinUiRenderer {
     #[cfg(waterui_feature = "calendar")]
     fn calendar<C: ChildView<Self>>(
         &mut self,
-        _native: waterui_form::calendar::CalendarConfig<C>,
+        native: waterui_form::calendar::CalendarConfig<C>,
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        self.unprovided_leaf("waterui_form::calendar::CalendarConfig", env)
+        components::pickers::render_calendar(&native, env, self)
     }
 
     #[cfg(waterui_feature = "menu")]
@@ -525,20 +524,20 @@ impl NativeBackend for WinUiRenderer {
 
     fn pager<C: ChildView<Self>>(
         &mut self,
-        _native: PagerConfig<C>,
+        native: PagerConfig<C>,
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        self.unprovided_leaf("waterui_layout::pager::PagerConfig", env)
+        components::layout::render_pager(native, env, self)
     }
 
     fn resizable_split<C: ChildView<Self>>(
         &mut self,
-        _native: ResizableSplitConfig<C>,
+        native: ResizableSplitConfig<C>,
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        self.unprovided_leaf("waterui_layout::resizable_split::ResizableSplitConfig", env)
+        components::layout::render_resizable_split(native, env, self)
     }
 
     fn fixed_container<C: ChildView<Self>>(
@@ -598,11 +597,11 @@ impl NativeBackend for WinUiRenderer {
     #[cfg(waterui_feature = "list")]
     fn list_row<C: ChildView<Self>>(
         &mut self,
-        _native: waterui_controls::list::ListRowConfig<C>,
+        native: waterui_controls::list::ListRowConfig<C>,
         env: &Environment,
         (): (),
     ) -> WinUiNode {
-        self.unprovided_leaf("waterui_controls::list::ListRowConfig", env)
+        components::collections::render_list_row(native, env, self)
     }
 
     #[cfg(waterui_feature = "table")]

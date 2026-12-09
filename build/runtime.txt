@@ -97,8 +97,9 @@ Microsoft::UI::Xaml::FocusState
 Microsoft::UI::Xaml::GridLength
 Microsoft::UI::Xaml::GridUnitType
 Microsoft::UI::Xaml::Hosting::ElementCompositionPreview::{GetElementVisual, SetElementChildVisual}
+Microsoft::UI::Xaml::ApplicationTheme
 Microsoft::UI::Xaml::IApplication::get_Resources
-Microsoft::UI::Xaml::IApplication::{add_UnhandledException, remove_UnhandledException, Exit}
+Microsoft::UI::Xaml::IApplication::{add_UnhandledException, remove_UnhandledException, Exit, put_RequestedTheme}
 Microsoft::UI::Xaml::IApplication3::{get_DispatcherShutdownMode, put_DispatcherShutdownMode}
 Microsoft::UI::Xaml::UnhandledExceptionEventArgs::{get_Exception, get_Message, get_Handled, put_Handled}
 Microsoft::UI::Xaml::IApplicationOverrides::{}

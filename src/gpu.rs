@@ -322,7 +322,7 @@ fn release_held_buttons(
     let position = kurbo::Point::new(f64::from(position.x), f64::from(position.y));
     for button in BUTTONS {
         if held & button_bit(button) != 0 {
-            state.view.input(&SurfaceInputEvent::PointerButton {
+            let _ = state.view.input(&SurfaceInputEvent::PointerButton {
                 pressed: false,
                 button,
                 position,
@@ -390,16 +390,18 @@ fn pointer_input(
             } else {
                 state.buttons.set(state.buttons.get() & !button_bit(button));
             }
-            state.view.input(&SurfaceInputEvent::PointerButton {
+            let _ = state.view.input(&SurfaceInputEvent::PointerButton {
                 pressed,
                 button,
                 position,
                 click_count: NonZeroU32::MIN,
             });
         }
-        None => state
-            .view
-            .input(&SurfaceInputEvent::PointerMove { position }),
+        None => {
+            let _ = state
+                .view
+                .input(&SurfaceInputEvent::PointerMove { position });
+        }
     }
 }
 

@@ -18,9 +18,12 @@ mod bindgen;
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(waterui_feature, values(any()))");
 
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+
     #[cfg(feature = "self-contained")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         windows_reactor_setup::as_self_contained();
+        stage_self_contained_manifest(&out_dir);
     }
 
     for input in [
@@ -34,7 +37,6 @@ fn main() {
 
     let manifest =
         PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     let output = out_dir.join("bindings.rs");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -82,4 +84,35 @@ fn main() {
         ],
         &output,
     );
+}
+
+#[cfg(feature = "self-contained")]
+fn stage_self_contained_manifest(out_dir: &std::path::Path) {
+    // Downstream binaries (such as generated preview runners without their own
+    // `build.rs`) do not receive `cargo:rustc-link-arg-bins` from this crate.
+    // Copy the generated activation manifest beside the staged Windows App
+    // Runtime DLLs so `bootstrap` can activate it via `CreateActCtxW`.
+    let Some(profile_dir) = profile_dir_from_out(out_dir) else {
+        return;
+    };
+    let src = out_dir.join("app.manifest");
+    if !src.is_file() {
+        return;
+    }
+    let dst = profile_dir.join("waterui-winui-self-contained.manifest");
+    std::fs::copy(&src, &dst).unwrap_or_else(|error| {
+        panic!(
+            "failed to stage self-contained manifest {} -> {}: {error}",
+            src.display(),
+            dst.display()
+        )
+    });
+}
+
+#[cfg(feature = "self-contained")]
+fn profile_dir_from_out(out_dir: &std::path::Path) -> Option<PathBuf> {
+    out_dir
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(|build_dir| build_dir.parent().map(std::path::Path::to_path_buf))
 }
