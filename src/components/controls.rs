@@ -104,7 +104,7 @@ pub(crate) fn render_link<C: ChildView<WinUiRenderer>>(
     let queue = renderer.executor().queue().clone();
     let weak = button.downgrade().expect("HyperlinkButton::downgrade");
     let (initial_url, guard) = crate::util::subscribe_then_get(&url, move |ctx| {
-        let next_url = ctx.into_value();
+        let next_url = ctx.into_value().as_str().to_owned();
         let weak = weak.clone();
         let queue = queue.clone();
         enqueue_on_ui_thread(&queue, move || {
@@ -113,7 +113,7 @@ pub(crate) fn render_link<C: ChildView<WinUiRenderer>>(
             }
         });
     });
-    apply_hyperlink_uri(&button, &initial_url);
+    apply_hyperlink_uri(&button, initial_url.as_str());
 
     let element: FrameworkElement = button
         .cast()
@@ -126,8 +126,8 @@ pub(crate) fn render_link<C: ChildView<WinUiRenderer>>(
 }
 
 #[cfg(waterui_feature = "link")]
-fn apply_hyperlink_uri(button: &HyperlinkButton, url: &waterui_url::Url) {
-    if let Ok(uri) = Uri::CreateUri(url.as_str()) {
+fn apply_hyperlink_uri(button: &HyperlinkButton, url: &str) {
+    if let Ok(uri) = Uri::CreateUri(url) {
         let _ = button.SetNavigateUri(&uri);
     }
 }
