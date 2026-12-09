@@ -366,7 +366,7 @@ pub(crate) fn render_shape(
         .SetStretch(Stretch::Fill)
         .expect("IShape::SetStretch");
 
-    let geometry = build_path_geometry(&shape);
+    let geometry = build_path_geometry(shape);
     path.SetData(&geometry).expect("Path::SetData");
 
     let element: FrameworkElement = path.cast().expect("Path is a FrameworkElement");
